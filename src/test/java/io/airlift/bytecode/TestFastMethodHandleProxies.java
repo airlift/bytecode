@@ -20,12 +20,21 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MutableCallSite;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.UndeclaredThrowableException;
+import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
 import java.util.function.LongUnaryOperator;
 
+import static io.airlift.bytecode.Access.ABSTRACT;
+import static io.airlift.bytecode.Access.INTERFACE;
+import static io.airlift.bytecode.Access.PUBLIC;
+import static io.airlift.bytecode.Access.a;
+import static io.airlift.bytecode.ClassGenerator.classGenerator;
+import static io.airlift.bytecode.ParameterizedType.type;
+import static io.airlift.bytecode.ParameterizedType.typeFromJavaClassName;
 import static java.lang.invoke.MethodHandles.lookup;
 import static java.lang.invoke.MethodType.methodType;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -129,6 +138,24 @@ class TestFastMethodHandleProxies
     }
 
     @Test
+    void testDeclaredCheckedException()
+            throws ReflectiveOperationException
+    {
+        assertInterface(
+                Callable.class,
+                lookup().findStatic(getClass(), "throwDeclaredCheckedException", methodType(Object.class)),
+                callable -> assertThatThrownBy(callable::call)
+                        .isInstanceOf(IOException.class)
+                        .hasMessage("checked"));
+    }
+
+    private static Object throwDeclaredCheckedException()
+            throws IOException
+    {
+        throw new IOException("checked");
+    }
+
+    @Test
     void testMutableCallSite()
             throws ReflectiveOperationException
     {
@@ -155,6 +182,133 @@ class TestFastMethodHandleProxies
     private static int two()
     {
         return 2;
+    }
+
+    @Test
+    void testHiddenClass()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        IntSupplier supplier = FastMethodHandleProxies.asInterfaceInstance(IntSupplier.class, target);
+
+        Class<?> proxyClass = supplier.getClass();
+        assertThat(proxyClass.isHidden()).isTrue();
+        // a hidden class lives in the runtime package of its lookup class
+        assertThat(proxyClass.getPackageName()).isEqualTo(FastMethodHandleProxies.class.getPackageName());
+        assertThat(proxyClass.getName())
+                .startsWith(FastMethodHandleProxies.class.getPackageName() + ".java$util$function$IntSupplier/");
+        // and is not discoverable by name
+        assertThatThrownBy(() -> Class.forName(proxyClass.getName()))
+                .isInstanceOf(ClassNotFoundException.class);
+    }
+
+    @Test
+    void testClassNameIsUsedAsStem()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        IntSupplier supplier = FastMethodHandleProxies.asInterfaceInstance("com.example/MyProxy", IntSupplier.class, target);
+
+        // the JVM appends "/0x..." to make the name unique, so the requested name is only a stem
+        assertThat(supplier.getClass().getName())
+                .startsWith(FastMethodHandleProxies.class.getPackageName() + ".com$example$MyProxy/");
+    }
+
+    @Test
+    void testProxyClassIsUnloaded()
+            throws ReflectiveOperationException, InterruptedException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+
+        WeakReference<Class<?>> proxyClass = createProxyClassReference(target);
+
+        // the proxy is unreachable, so its hidden class must become collectable
+        for (int i = 0; i < 100 && proxyClass.get() != null; i++) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertThat(proxyClass.get()).isNull();
+    }
+
+    private static WeakReference<Class<?>> createProxyClassReference(MethodHandle target)
+    {
+        IntSupplier supplier = FastMethodHandleProxies.asInterfaceInstance(IntSupplier.class, target);
+        assertThat(supplier.getAsInt()).isEqualTo(1);
+        return new WeakReference<>(supplier.getClass());
+    }
+
+    @Test
+    void testNonPublicInterface()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(PackagePrivate.class, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not a public interface");
+    }
+
+    interface PackagePrivate
+    {
+        int value();
+    }
+
+    @Test
+    void testNotAnInterface()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(String.class, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not a public interface");
+    }
+
+    @Test
+    void testMultipleAbstractMethods()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(TwoMethods.class, target))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    public interface TwoMethods
+    {
+        int first();
+
+        int second();
+    }
+
+    @Test
+    void testInterfaceUnknownToLibraryLoaderIsRejected()
+            throws ReflectiveOperationException
+    {
+        ClassDefinition interfaceDefinition = new ClassDefinition(
+                a(PUBLIC, INTERFACE, ABSTRACT),
+                typeFromJavaClassName("io.airlift.bytecode.dynamic.UnknownSupplier"),
+                type(Object.class));
+        interfaceDefinition.declareMethod(a(PUBLIC, ABSTRACT), "getAsInt", type(int.class));
+
+        Class<?> unknownInterface = classGenerator(new DynamicClassLoader(getClass().getClassLoader()))
+                .defineClass(interfaceDefinition, Object.class);
+
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(unknownInterface, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("pass a lookup that can see the interface")
+                .hasCauseInstanceOf(ClassNotFoundException.class);
+    }
+
+    @Test
+    void testNullArguments()
+            throws ReflectiveOperationException
+    {
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(null, target))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("type is null");
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(lookup(), "MyProxy", null, target))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("type is null");
     }
 
     private static <T> void assertInterface(Class<T> interfaceType, MethodHandle target, Consumer<T> consumer)
