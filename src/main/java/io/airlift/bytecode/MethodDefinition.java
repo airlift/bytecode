@@ -50,6 +50,8 @@ public class MethodDefinition
     private final BytecodeBlock body;
     private String comment;
 
+    private final String methodDescriptor;
+
     public MethodDefinition(
             ClassDefinition declaringClass,
             EnumSet<Access> access,
@@ -85,6 +87,7 @@ public class MethodDefinition
         this.returnType = requireNonNullElseGet(returnType, () -> type(void.class));
         this.parameters = ImmutableList.copyOf(parameters);
         this.parameterTypes = Lists.transform(this.parameters, Parameter::getType);
+        this.methodDescriptor = methodDescription(this.returnType, this.parameterTypes);
         this.parameterAnnotations = Streams.stream(parameters)
                 .map(_ -> new ArrayList<AnnotationDefinition>())
                 .collect(toImmutableList());
@@ -169,7 +172,7 @@ public class MethodDefinition
 
     public String getMethodDescriptor()
     {
-        return methodDescription(returnType, parameterTypes);
+        return methodDescriptor;
     }
 
     public BytecodeBlock getBody()
