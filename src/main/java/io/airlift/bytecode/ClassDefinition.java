@@ -123,6 +123,12 @@ public class ClassDefinition
         return access.contains(INTERFACE);
     }
 
+    int getClassAccessFlags()
+    {
+        int accessModifier = toAccessModifier(access);
+        return isInterface() ? accessModifier : accessModifier | ACC_SUPER;
+    }
+
     public void visit(ClassVisitor visitor)
     {
         // Generic signature if super class or any interface is generic
@@ -135,8 +141,7 @@ public class ClassDefinition
         for (int i = 0; i < interfaces.length; i++) {
             interfaces[i] = this.interfaces.get(i).getClassName();
         }
-        int accessModifier = toAccessModifier(access);
-        visitor.visit(V17, isInterface() ? accessModifier : accessModifier | ACC_SUPER, type.getClassName(), signature, superClass.getClassName(), interfaces);
+        visitor.visit(V17, getClassAccessFlags(), type.getClassName(), signature, superClass.getClassName(), interfaces);
 
         // visit source
         if (source != null) {
