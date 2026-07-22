@@ -14,6 +14,7 @@
 package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
+import io.airlift.bytecode.control.IfStatement;
 import org.junit.jupiter.api.Test;
 
 import java.io.StringWriter;
@@ -23,7 +24,9 @@ import java.util.Map;
 
 import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
+import static io.airlift.bytecode.Access.ABSTRACT;
 import static io.airlift.bytecode.Access.FINAL;
+import static io.airlift.bytecode.Access.INTERFACE;
 import static io.airlift.bytecode.Access.PUBLIC;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.a;
@@ -120,6 +123,37 @@ class TestClassGenerator
         finally {
             deleteRecursively(tempDir, ALLOW_INSECURE);
         }
+    }
+
+    @Test
+    void testCommonSuperClassOfGeneratedTypes()
+            throws Exception
+    {
+        ClassDefinition marker = new ClassDefinition(a(PUBLIC, INTERFACE, ABSTRACT), "test/Marker", type(Object.class));
+        ClassDefinition base = new ClassDefinition(a(PUBLIC), "test/Base", type(Object.class));
+        base.declareDefaultConstructor(a(PUBLIC));
+        ClassDefinition left = new ClassDefinition(a(PUBLIC), "test/Left", base.getType());
+        left.declareDefaultConstructor(a(PUBLIC));
+        ClassDefinition right = new ClassDefinition(a(PUBLIC), "test/Right", base.getType(), marker.getType());
+        right.declareDefaultConstructor(a(PUBLIC));
+
+        // the frame at the join of the two branches needs the common superclass of Left and Right
+        MethodDefinition pick = base.declareMethod(a(PUBLIC, STATIC), "pick", base.getType(), arg("flag", boolean.class));
+        Variable value = pick.getScope().declareVariable(base.getType(), "value");
+        pick.getBody()
+                .append(new IfStatement()
+                        .condition(pick.getScope().getVariable("flag"))
+                        .ifTrue(value.set(newInstance(left.getType())))
+                        .ifFalse(value.set(newInstance(right.getType()))))
+                .append(value.ret());
+
+        Map<String, Class<?>> classes = classGenerator(getClass().getClassLoader())
+                .runAsmVerifier(true)
+                .defineClasses(ImmutableList.of(marker, base, left, right));
+
+        Method method = classes.get("test.Base").getMethod("pick", boolean.class);
+        assertThat(method.invoke(null, true)).isInstanceOf(classes.get("test.Left"));
+        assertThat(method.invoke(null, false)).isInstanceOf(classes.get("test.Right"));
     }
 
     @Test
