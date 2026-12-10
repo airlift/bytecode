@@ -16,6 +16,7 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.ClassDataBinder.BoundMethodHandle;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.LimitExceededException;
 
 import java.io.StringWriter;
 import java.lang.invoke.MethodHandle;
@@ -33,6 +34,8 @@ import static io.airlift.bytecode.Access.a;
 import static io.airlift.bytecode.HiddenClassGenerator.hiddenClassGenerator;
 import static io.airlift.bytecode.Parameter.arg;
 import static io.airlift.bytecode.ParameterizedType.type;
+import static io.airlift.bytecode.TestClassGenerator.LARGE_METHOD_BRANCHES;
+import static io.airlift.bytecode.TestClassGenerator.exampleWithLargeMethod;
 import static io.airlift.bytecode.expression.BytecodeExpressions.add;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantClassData;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantClassDataAt;
@@ -261,5 +264,32 @@ class TestHiddenClassGenerator
                 .doesNotContain("compiled from")
                 .doesNotContain("LINENUMBER")
                 .doesNotContain("LOCALVARIABLE");
+    }
+
+    @Test
+    void testComputeLimits()
+            throws Exception
+    {
+        Class<?> clazz = hiddenClassGenerator(lookup())
+                .defineHiddenClass(exampleWithLargeMethod("io/airlift/bytecode/LargeMethodExample"), Object.class, Optional.empty());
+        assertThat(clazz.getMethod("count").invoke(null)).isEqualTo(LARGE_METHOD_BRANCHES);
+
+        assertThatThrownBy(() -> hiddenClassGenerator(lookup())
+                .computeLimits(1024 * 1024, Long.MAX_VALUE)
+                .defineHiddenClass(exampleWithLargeMethod("io/airlift/bytecode/LargeMethodExample"), Object.class, Optional.empty()))
+                .isInstanceOf(CompilationException.class)
+                .hasMessageContaining("LargeMethodExample")
+                .cause()
+                .isInstanceOf(LimitExceededException.class)
+                .hasMessage("Too many allocated bytes");
+
+        assertThatThrownBy(() -> hiddenClassGenerator(lookup())
+                .computeLimits(Integer.MAX_VALUE, 1_000_000)
+                .defineHiddenClass(exampleWithLargeMethod("io/airlift/bytecode/LargeMethodExample"), Object.class, Optional.empty()))
+                .isInstanceOf(CompilationException.class)
+                .hasMessageContaining("LargeMethodExample")
+                .cause()
+                .isInstanceOf(LimitExceededException.class)
+                .hasMessage("Too many operations");
     }
 }
