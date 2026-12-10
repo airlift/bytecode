@@ -16,10 +16,13 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.control.IfStatement;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.LimitExceededException;
 
 import java.io.StringWriter;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static com.google.common.io.MoreFiles.deleteRecursively;
@@ -34,12 +37,18 @@ import static io.airlift.bytecode.ClassGenerator.classGenerator;
 import static io.airlift.bytecode.Parameter.arg;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.expression.BytecodeExpressions.add;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
+import static io.airlift.bytecode.expression.BytecodeExpressions.lessThan;
 import static io.airlift.bytecode.expression.BytecodeExpressions.newInstance;
 import static java.nio.file.Files.createTempDirectory;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestClassGenerator
 {
+    private static final int LARGE_METHOD_LOCALS = 300;
+    static final int LARGE_METHOD_BRANCHES = 2000;
+
     @Test
     void testDefineClasses()
             throws Exception
@@ -186,6 +195,63 @@ class TestClassGenerator
                 .doesNotContain("compiled from")
                 .doesNotContain("LINENUMBER")
                 .doesNotContain("LOCALVARIABLE");
+    }
+
+    @Test
+    void testComputeLimits()
+            throws Exception
+    {
+        Class<?> clazz = classGenerator(getClass().getClassLoader())
+                .defineClass(exampleWithLargeMethod("test/LargeMethodExample"), Object.class);
+        assertThat(clazz.getMethod("count").invoke(null)).isEqualTo(LARGE_METHOD_BRANCHES);
+
+        assertThatThrownBy(() -> classGenerator(getClass().getClassLoader())
+                .computeLimits(1024 * 1024, Long.MAX_VALUE)
+                .defineClass(exampleWithLargeMethod("test/LargeMethodExample"), Object.class))
+                .isInstanceOf(CompilationException.class)
+                .hasMessageContaining("LargeMethodExample")
+                .cause()
+                .isInstanceOf(LimitExceededException.class)
+                .hasMessage("Too many allocated bytes");
+
+        assertThatThrownBy(() -> classGenerator(getClass().getClassLoader())
+                .computeLimits(Integer.MAX_VALUE, 1_000_000)
+                .defineClass(exampleWithLargeMethod("test/LargeMethodExample"), Object.class))
+                .isInstanceOf(CompilationException.class)
+                .hasMessageContaining("LargeMethodExample")
+                .cause()
+                .isInstanceOf(LimitExceededException.class)
+                .hasMessage("Too many operations");
+    }
+
+    /**
+     * Computing frames for this method exceeds ASM's default limits (10 MB, 100M operations),
+     * as each branch starts a basic block whose frame holds every local.
+     */
+    static ClassDefinition exampleWithLargeMethod(String className)
+    {
+        ClassDefinition classDefinition = new ClassDefinition(
+                a(PUBLIC, FINAL),
+                className,
+                type(Object.class));
+
+        MethodDefinition method = classDefinition.declareMethod(a(PUBLIC, STATIC), "count", type(int.class));
+        Scope scope = method.getScope();
+        BytecodeBlock body = method.getBody();
+
+        List<Variable> locals = new ArrayList<>();
+        for (int i = 0; i < LARGE_METHOD_LOCALS; i++) {
+            locals.add(scope.declareVariable("local" + i, body, constantInt(0)));
+        }
+        Variable count = scope.declareVariable("count", body, constantInt(0));
+        for (int i = 0; i < LARGE_METHOD_BRANCHES; i++) {
+            body.append(new IfStatement()
+                    .condition(lessThan(locals.get(i % LARGE_METHOD_LOCALS), constantInt(1)))
+                    .ifTrue(count.increment()));
+        }
+        body.append(count.ret());
+
+        return classDefinition;
     }
 
     private static ClassDefinition exampleWithDebugInfo()

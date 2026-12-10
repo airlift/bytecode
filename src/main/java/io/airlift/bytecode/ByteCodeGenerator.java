@@ -16,6 +16,7 @@ package io.airlift.bytecode;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.LimitExceededException;
 import org.objectweb.asm.util.CheckClassAdapter;
 import org.objectweb.asm.util.Textifier;
 import org.objectweb.asm.util.TraceClassVisitor;
@@ -29,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static io.airlift.bytecode.ParameterizedType.typeFromJavaClassName;
 import static java.io.Writer.nullWriter;
 import static java.nio.file.Files.createDirectories;
@@ -36,16 +38,23 @@ import static java.util.Objects.requireNonNull;
 
 class ByteCodeGenerator
 {
+    // ASM's defaults (10 MB, 100M operations) are sized for hand-written methods; generated
+    // expressions can legitimately exceed them, but pathological methods should still fail
+    private static final int DEFAULT_COMPUTE_MAX_BYTES = 256 * 1024 * 1024;
+    private static final long DEFAULT_COMPUTE_MAX_OPERATIONS = 2_500_000_000L;
+
     private final boolean fakeLineNumbers;
     private final boolean omitDebugInfo;
     private final ClassLoader runAsmVerifierClassLoader;
     private final boolean dumpRawBytecode;
     private final Writer output;
     private final Optional<Path> dumpClassPath;
+    private final int computeMaxBytes;
+    private final long computeMaxOperations;
 
     public static ByteCodeGenerator byteCodeGenerator()
     {
-        return new ByteCodeGenerator(false, false, null, false, nullWriter(), Optional.empty());
+        return new ByteCodeGenerator(false, false, null, false, nullWriter(), Optional.empty(), DEFAULT_COMPUTE_MAX_BYTES, DEFAULT_COMPUTE_MAX_OPERATIONS);
     }
 
     private ByteCodeGenerator(
@@ -54,7 +63,9 @@ class ByteCodeGenerator
             ClassLoader runAsmVerifierClassLoader,
             boolean dumpRawBytecode,
             Writer output,
-            Optional<Path> dumpClassPath)
+            Optional<Path> dumpClassPath,
+            int computeMaxBytes,
+            long computeMaxOperations)
     {
         this.fakeLineNumbers = fakeLineNumbers;
         this.omitDebugInfo = omitDebugInfo;
@@ -62,41 +73,51 @@ class ByteCodeGenerator
         this.dumpRawBytecode = dumpRawBytecode;
         this.output = requireNonNull(output, "output is null");
         this.dumpClassPath = requireNonNull(dumpClassPath, "dumpClassPath is null");
+        this.computeMaxBytes = computeMaxBytes;
+        this.computeMaxOperations = computeMaxOperations;
     }
 
     public ByteCodeGenerator fakeLineNumbers(boolean fakeLineNumbers)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
     }
 
     public ByteCodeGenerator omitDebugInfo(boolean omitDebugInfo)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
     }
 
     public ByteCodeGenerator runAsmVerifier(ClassLoader runAsmVerifierClassLoader)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
     }
 
     public ByteCodeGenerator dumpRawBytecode(boolean dumpRawBytecode)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
     }
 
     public ByteCodeGenerator outputTo(Writer output)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
     }
 
     public ByteCodeGenerator dumpClassFilesTo(Optional<Path> dumpClassPath)
     {
-        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath);
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, computeMaxBytes, computeMaxOperations);
+    }
+
+    public ByteCodeGenerator computeLimits(int maxBytes, long maxOperations)
+    {
+        checkArgument(maxBytes > 0, "maxBytes must be positive");
+        checkArgument(maxOperations > 0, "maxOperations must be positive");
+        return new ByteCodeGenerator(fakeLineNumbers, omitDebugInfo, runAsmVerifierClassLoader, dumpRawBytecode, output, dumpClassPath, maxBytes, maxOperations);
     }
 
     public byte[] generateByteCode(ClassInfoLoader classInfoLoader, ClassDefinition classDefinition)
     {
         ClassWriter writer = new SmartClassWriter(classInfoLoader);
+        writer.setComputeLimits(computeMaxBytes, computeMaxOperations);
 
         // omitting debug info takes precedence over fake line numbers, which would be stripped anyway
         ClassVisitor visitor = writer;
@@ -109,6 +130,9 @@ class ByteCodeGenerator
 
         try {
             classDefinition.visit(visitor);
+        }
+        catch (LimitExceededException e) {
+            throw new CompilationException("Error compiling class: " + classDefinition.getName(), e);
         }
         catch (IndexOutOfBoundsException | NegativeArraySizeException e) {
             StringWriter out = new StringWriter();

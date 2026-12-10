@@ -94,6 +94,19 @@ public class ClassGenerator
         return new ClassGenerator(classLoader, byteCodeGenerator.dumpClassFilesTo(dumpClassPath));
     }
 
+    /**
+     * Sets ASM's per-method budgets for the tracked allocations and operations spent computing
+     * stack map frames. Both limits must be positive. A method exceeding either budget fails with
+     * a {@link CompilationException} caused by {@link org.objectweb.asm.LimitExceededException}.
+     * Defaults to 256 MB of tracked allocations and 2.5 billion operations.
+     *
+     * @see org.objectweb.asm.ClassWriter#setComputeLimits(int, long)
+     */
+    public ClassGenerator computeLimits(int maxBytes, long maxOperations)
+    {
+        return new ClassGenerator(classLoader, byteCodeGenerator.computeLimits(maxBytes, maxOperations));
+    }
+
     public <T> Class<? extends T> defineClass(ClassDefinition classDefinition, Class<T> superType)
     {
         Map<String, Class<?>> classes = defineClasses(ImmutableList.of(classDefinition));

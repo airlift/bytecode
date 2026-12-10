@@ -78,6 +78,19 @@ public class HiddenClassGenerator
     }
 
     /**
+     * Sets ASM's per-method budgets for the tracked allocations and operations spent computing
+     * stack map frames. Both limits must be positive. A method exceeding either budget fails with
+     * a {@link CompilationException} caused by {@link org.objectweb.asm.LimitExceededException}.
+     * Defaults to 256 MB of tracked allocations and 2.5 billion operations.
+     *
+     * @see org.objectweb.asm.ClassWriter#setComputeLimits(int, long)
+     */
+    public HiddenClassGenerator computeLimits(int maxBytes, long maxOperations)
+    {
+        return new HiddenClassGenerator(lookup, byteCodeGenerator.computeLimits(maxBytes, maxOperations));
+    }
+
+    /**
      * Defines the class with the binder's bound objects as its class data. A binder
      * with no bindings defines the class without class data.
      */
