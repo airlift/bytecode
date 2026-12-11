@@ -14,12 +14,13 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.FieldDefinition;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
 import jakarta.annotation.Nullable;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -28,7 +29,6 @@ import java.util.List;
 import static com.google.common.base.Preconditions.checkArgument;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.ParameterizedType.type;
-import static io.airlift.bytecode.instruction.FieldInstruction.getStaticInstruction;
 import static java.util.Objects.requireNonNull;
 
 class GetFieldBytecodeExpression
@@ -77,15 +77,23 @@ class GetFieldBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        int opcode;
+        if (instance == null) {
+            opcode = Opcodes.GETSTATIC;
+        }
+        else {
+            instance.accept(visitor, generationContext);
+            opcode = Opcodes.GETFIELD;
+        }
+        visitor.visitFieldInsn(opcode, declaringClass.getClassName(), name, getType().getType());
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        if (instance == null) {
-            return getStaticInstruction(declaringClass, name, getType());
-        }
-
-        return new BytecodeBlock()
-                .append(instance.getBytecode(generationContext))
-                .getField(declaringClass, name, getType());
+        return emitAsBytecodeNode();
     }
 
     @Override

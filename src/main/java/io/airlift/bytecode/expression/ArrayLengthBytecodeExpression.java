@@ -14,13 +14,13 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
-import static io.airlift.bytecode.OpCode.ARRAYLENGTH;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static java.util.Objects.requireNonNull;
 
@@ -36,11 +36,16 @@ class ArrayLengthBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        instance.accept(visitor, generationContext);
+        visitor.visitInsn(Opcodes.ARRAYLENGTH);
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(instance.getBytecode(generationContext))
-                .append(ARRAYLENGTH);
+        return emitAsBytecodeNode();
     }
 
     @Override

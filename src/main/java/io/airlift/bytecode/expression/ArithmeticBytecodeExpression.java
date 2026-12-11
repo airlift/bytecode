@@ -14,15 +14,16 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.OpCode;
 import io.airlift.bytecode.ParameterizedType;
+import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.Objects.requireNonNull;
 
 public class ArithmeticBytecodeExpression
@@ -31,12 +32,10 @@ public class ArithmeticBytecodeExpression
     public static BytecodeExpression createArithmeticBytecodeExpression(OpCode baseOpCode, BytecodeExpression left, BytecodeExpression right)
     {
         requireNonNull(baseOpCode, "baseOpCode is null");
-        String name = getName(baseOpCode);
+        checkArgumentTypes(baseOpCode, left, right);
+
         String infixSymbol = getInfixSymbol(baseOpCode);
-
-        checkArgumentTypes(baseOpCode, name, left, right);
-
-        OpCode opCode = getNumericOpCode(name, baseOpCode, left.getType().getPrimitiveType());
+        OpCode opCode = getNumericOpCode(getName(baseOpCode), baseOpCode, left.getType().getPrimitiveType());
         return new ArithmeticBytecodeExpression(infixSymbol, left.getType(), opCode, left, right);
     }
 
@@ -76,25 +75,26 @@ public class ArithmeticBytecodeExpression
         };
     }
 
-    private static void checkArgumentTypes(OpCode baseOpCode, String name, BytecodeExpression left, BytecodeExpression right)
+    private static void checkArgumentTypes(OpCode baseOpCode, BytecodeExpression left, BytecodeExpression right)
     {
         Class<?> leftType = getPrimitiveType(left, "left");
         Class<?> rightType = getPrimitiveType(right, "right");
         switch (baseOpCode) {
             case IAND, IOR, IXOR -> {
                 checkArgument(leftType == rightType, "left and right must be the same type");
-                checkArgument(leftType == int.class || leftType == long.class, "%s argument must be int or long, but is %s", name, leftType);
+                checkArgument(leftType == int.class || leftType == long.class, "%s argument must be int or long, but is %s", getName(baseOpCode), leftType);
             }
             case IADD, ISUB, IMUL, IDIV, IREM -> {
                 checkArgument(leftType == rightType, "left and right must be the same type");
-                checkArgument(leftType == int.class || leftType == long.class || leftType == float.class || leftType == double.class,
+                checkArgument(
+                        leftType == int.class || leftType == long.class || leftType == float.class || leftType == double.class,
                         "%s argument must be int, long, float, or double, but is %s",
-                        name,
+                        getName(baseOpCode),
                         leftType);
             }
             case ISHL, ISHR, IUSHR -> {
-                checkArgument(leftType == int.class || leftType == long.class, "%s left argument be int or long, but is %s", name, leftType);
-                checkArgument(rightType == int.class, "%s right argument be and int, but is %s", name, rightType);
+                checkArgument(leftType == int.class || leftType == long.class, "%s left argument must be int or long, but is %s", getName(baseOpCode), leftType);
+                checkArgument(rightType == int.class, "%s right argument must be an int, but is %s", getName(baseOpCode), rightType);
             }
             default -> throw new IllegalArgumentException("Unsupported OpCode " + baseOpCode);
         }
@@ -122,10 +122,10 @@ public class ArithmeticBytecodeExpression
 
     private static Class<?> getPrimitiveType(BytecodeExpression expression, String name)
     {
-        requireNonNull(expression, name + " is null");
+        checkNotNull(expression, "%s is null", name);
         Class<?> leftType = expression.getType().getPrimitiveType();
-        checkArgument(leftType != null, name + " is not a primitive");
-        checkArgument(leftType != void.class, name + " is void");
+        checkArgument(leftType != null, "%s is not a primitive", name);
+        checkArgument(leftType != void.class, "%s is void", name);
         return leftType;
     }
 
@@ -149,12 +149,17 @@ public class ArithmeticBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        left.accept(visitor, generationContext);
+        right.accept(visitor, generationContext);
+        visitor.visitInsn(opCode.getOpCode());
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(left)
-                .append(right)
-                .append(opCode);
+        return emitAsBytecodeNode();
     }
 
     @Override

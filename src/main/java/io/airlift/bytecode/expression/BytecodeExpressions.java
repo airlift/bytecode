@@ -25,13 +25,13 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.stream.StreamSupport;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Iterables.toArray;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.expression.ArithmeticBytecodeExpression.createArithmeticBytecodeExpression;
+import static io.airlift.bytecode.expression.BytecodeExpression.extractTypes;
+import static io.airlift.bytecode.expression.BytecodeExpression.toParameterizedTypes;
 import static io.airlift.bytecode.instruction.Constant.loadBoolean;
 import static io.airlift.bytecode.instruction.Constant.loadClass;
 import static io.airlift.bytecode.instruction.Constant.loadDouble;
@@ -41,7 +41,6 @@ import static io.airlift.bytecode.instruction.Constant.loadInt;
 import static io.airlift.bytecode.instruction.Constant.loadLong;
 import static io.airlift.bytecode.instruction.Constant.loadNull;
 import static io.airlift.bytecode.instruction.Constant.loadString;
-import static java.util.Arrays.stream;
 import static java.util.Objects.requireNonNull;
 
 public final class BytecodeExpressions
@@ -52,6 +51,22 @@ public final class BytecodeExpressions
     private static final Method CLASS_DATA_BOOTSTRAP;
     private static final Method CLASS_DATA_AT_BOOTSTRAP;
 
+    private static final int INT_CACHE_MIN = -1;
+    private static final int INT_CACHE_MAX = 127;
+    private static final BytecodeExpression[] INT_EXPRESSIONS = new BytecodeExpression[INT_CACHE_MAX - INT_CACHE_MIN + 1];
+
+    // Cache common small long constants (e.g. loop bounds, sizes, -1/0/1) to avoid allocating wrappers
+    private static final int LONG_CACHE_MIN = -1;
+    private static final int LONG_CACHE_MAX = 16;
+    private static final BytecodeExpression[] LONG_EXPRESSIONS = new BytecodeExpression[LONG_CACHE_MAX - LONG_CACHE_MIN + 1];
+
+    private static final BytecodeExpression TRUE_EXPRESSION = new ConstantBytecodeExpression(boolean.class, loadBoolean(true));
+    private static final BytecodeExpression FALSE_EXPRESSION = new ConstantBytecodeExpression(boolean.class, loadBoolean(false));
+    private static final BytecodeExpression FLOAT_ZERO_EXPRESSION = new ConstantBytecodeExpression(float.class, loadFloat(0.0f));
+    private static final BytecodeExpression FLOAT_ONE_EXPRESSION = new ConstantBytecodeExpression(float.class, loadFloat(1.0f));
+    private static final BytecodeExpression DOUBLE_ZERO_EXPRESSION = new ConstantBytecodeExpression(double.class, loadDouble(0.0d));
+    private static final BytecodeExpression DOUBLE_ONE_EXPRESSION = new ConstantBytecodeExpression(double.class, loadDouble(1.0d));
+
     static {
         try {
             CLASS_DATA_BOOTSTRAP = MethodHandles.class.getMethod("classData", Lookup.class, String.class, Class.class);
@@ -59,6 +74,12 @@ public final class BytecodeExpressions
         }
         catch (NoSuchMethodException e) {
             throw new AssertionError(e);
+        }
+        for (int i = INT_CACHE_MIN; i <= INT_CACHE_MAX; i++) {
+            INT_EXPRESSIONS[i - INT_CACHE_MIN] = new ConstantBytecodeExpression(int.class, loadInt(i));
+        }
+        for (int i = LONG_CACHE_MIN; i <= LONG_CACHE_MAX; i++) {
+            LONG_EXPRESSIONS[i - LONG_CACHE_MIN] = new ConstantBytecodeExpression(long.class, loadLong(i));
         }
     }
 
@@ -70,17 +91,17 @@ public final class BytecodeExpressions
 
     public static BytecodeExpression constantTrue()
     {
-        return new ConstantBytecodeExpression(boolean.class, loadBoolean(true));
+        return TRUE_EXPRESSION;
     }
 
     public static BytecodeExpression constantFalse()
     {
-        return new ConstantBytecodeExpression(boolean.class, loadBoolean(false));
+        return FALSE_EXPRESSION;
     }
 
     public static BytecodeExpression constantBoolean(boolean value)
     {
-        return new ConstantBytecodeExpression(boolean.class, loadBoolean(value));
+        return value ? TRUE_EXPRESSION : FALSE_EXPRESSION;
     }
 
     public static BytecodeExpression constantClass(Class<?> value)
@@ -95,21 +116,41 @@ public final class BytecodeExpressions
 
     public static BytecodeExpression constantDouble(double value)
     {
+        // Compare raw bits so -0.0d is not collapsed into the +0.0d cache entry
+        if (Double.doubleToRawLongBits(value) == 0L) {
+            return DOUBLE_ZERO_EXPRESSION;
+        }
+        if (value == 1.0d) {
+            return DOUBLE_ONE_EXPRESSION;
+        }
         return new ConstantBytecodeExpression(double.class, loadDouble(value));
     }
 
     public static BytecodeExpression constantFloat(float value)
     {
+        // Compare raw bits so -0.0f is not collapsed into the +0.0f cache entry
+        if (Float.floatToRawIntBits(value) == 0) {
+            return FLOAT_ZERO_EXPRESSION;
+        }
+        if (value == 1.0f) {
+            return FLOAT_ONE_EXPRESSION;
+        }
         return new ConstantBytecodeExpression(float.class, loadFloat(value));
     }
 
     public static BytecodeExpression constantInt(int value)
     {
+        if (value >= INT_CACHE_MIN && value <= INT_CACHE_MAX) {
+            return INT_EXPRESSIONS[value - INT_CACHE_MIN];
+        }
         return new ConstantBytecodeExpression(int.class, loadInt(value));
     }
 
     public static BytecodeExpression constantLong(long value)
     {
+        if (value >= LONG_CACHE_MIN && value <= LONG_CACHE_MAX) {
+            return LONG_EXPRESSIONS[(int) value - LONG_CACHE_MIN];
+        }
         return new ConstantBytecodeExpression(long.class, loadLong(value));
     }
 
@@ -315,9 +356,7 @@ public final class BytecodeExpressions
     {
         return newInstance(
                 type(constructor.getDeclaringClass()),
-                stream(constructor.getParameterTypes())
-                        .map(ParameterizedType::type)
-                        .collect(toImmutableList()),
+                toParameterizedTypes(constructor.getParameterTypes()),
                 parameters);
     }
 
@@ -344,7 +383,7 @@ public final class BytecodeExpressions
 
         return newInstance(
                 returnType,
-                StreamSupport.stream(parameters.spliterator(), false).map(BytecodeExpression::getType).collect(toImmutableList()),
+                extractTypes(parameters),
                 parameters);
     }
 
@@ -352,7 +391,7 @@ public final class BytecodeExpressions
     {
         return newInstance(
                 type(returnType),
-                StreamSupport.stream(parameterTypes.spliterator(), false).map(ParameterizedType::type).collect(toImmutableList()),
+                toParameterizedTypes(parameterTypes),
                 ImmutableList.copyOf(requireNonNull(parameters, "parameters is null")));
     }
 
@@ -432,9 +471,7 @@ public final class BytecodeExpressions
                 type(method.getDeclaringClass()),
                 method.getName(),
                 type(method.getReturnType()),
-                stream(method.getParameterTypes())
-                        .map(ParameterizedType::type)
-                        .collect(toImmutableList()),
+                toParameterizedTypes(method.getParameterTypes()),
                 parameters);
     }
 
@@ -466,7 +503,7 @@ public final class BytecodeExpressions
                 methodTargetType,
                 methodName,
                 returnType,
-                StreamSupport.stream(parameters.spliterator(), false).map(BytecodeExpression::getType).collect(toImmutableList()),
+                extractTypes(parameters),
                 parameters);
     }
 
@@ -486,7 +523,7 @@ public final class BytecodeExpressions
                 type(methodTargetType),
                 methodName,
                 type(returnType),
-                StreamSupport.stream(parameterTypes.spliterator(), false).map(ParameterizedType::type).collect(toImmutableList()),
+                toParameterizedTypes(parameterTypes),
                 ImmutableList.copyOf(parameters));
     }
 
@@ -545,7 +582,7 @@ public final class BytecodeExpressions
                 bootstrapArgs,
                 methodName,
                 type(returnType),
-                StreamSupport.stream(parameters.spliterator(), false).map(BytecodeExpression::getType).collect(toImmutableList()),
+                extractTypes(parameters),
                 parameters);
     }
 
@@ -574,7 +611,7 @@ public final class BytecodeExpressions
                 bootstrapArgs,
                 methodName,
                 returnType,
-                StreamSupport.stream(parameters.spliterator(), false).map(BytecodeExpression::getType).collect(toImmutableList()),
+                extractTypes(parameters),
                 parameters);
     }
 
@@ -603,7 +640,7 @@ public final class BytecodeExpressions
                 bootstrapArgs,
                 methodName,
                 type(methodType.returnType()),
-                methodType.parameterList().stream().map(ParameterizedType::type).collect(toImmutableList()),
+                toParameterizedTypes(methodType.parameterArray()),
                 ImmutableList.copyOf(requireNonNull(parameters, "parameters is null")));
     }
 

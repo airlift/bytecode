@@ -14,9 +14,10 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -35,11 +36,22 @@ class PopBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        instance.accept(visitor, generationContext);
+        int size = instance.getType().getSlotSize();
+        if (size == 2) {
+            visitor.visitInsn(Opcodes.POP2);
+        }
+        else if (size == 1) {
+            visitor.visitInsn(Opcodes.POP);
+        }
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(instance.getBytecode(generationContext))
-                .pop(instance.getType());
+        return emitAsBytecodeNode();
     }
 
     @Override

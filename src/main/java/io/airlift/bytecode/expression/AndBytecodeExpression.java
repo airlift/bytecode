@@ -14,10 +14,10 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
-import io.airlift.bytecode.instruction.LabelNode;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
@@ -41,20 +41,31 @@ class AndBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        emitBooleanFromJump(visitor, generationContext);
+    }
+
+    @Override
+    public void emitJumpIfFalse(MethodVisitor visitor, MethodGenerationContext generationContext, Label falseLabel)
+    {
+        left.emitJumpIfFalse(visitor, generationContext, falseLabel);
+        right.emitJumpIfFalse(visitor, generationContext, falseLabel);
+    }
+
+    @Override
+    public void emitJumpIfTrue(MethodVisitor visitor, MethodGenerationContext generationContext, Label trueLabel)
+    {
+        Label falseLabel = new Label();
+        left.emitJumpIfFalse(visitor, generationContext, falseLabel);
+        right.emitJumpIfTrue(visitor, generationContext, trueLabel);
+        visitor.visitLabel(falseLabel);
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        LabelNode falseLabel = new LabelNode("false");
-        LabelNode endLabel = new LabelNode("end");
-        return new BytecodeBlock()
-                .append(left)
-                .ifFalseGoto(falseLabel)
-                .append(right)
-                .ifFalseGoto(falseLabel)
-                .push(true)
-                .gotoLabel(endLabel)
-                .visitLabel(falseLabel)
-                .push(false)
-                .visitLabel(endLabel);
+        return emitAsBytecodeNode();
     }
 
     @Override

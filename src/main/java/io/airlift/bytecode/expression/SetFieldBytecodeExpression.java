@@ -14,12 +14,13 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.FieldDefinition;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
 import jakarta.annotation.Nullable;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -92,18 +93,24 @@ class SetFieldBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        int opcode;
+        if (instance == null) {
+            opcode = Opcodes.PUTSTATIC;
+        }
+        else {
+            instance.accept(visitor, generationContext);
+            opcode = Opcodes.PUTFIELD;
+        }
+        value.accept(visitor, generationContext);
+        visitor.visitFieldInsn(opcode, declaringClass.getClassName(), name, fieldType.getType());
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        if (instance == null) {
-            return new BytecodeBlock()
-                    .append(value.getBytecode(generationContext))
-                    .putStaticField(declaringClass, name, fieldType);
-        }
-
-        return new BytecodeBlock()
-                .append(instance.getBytecode(generationContext))
-                .append(value.getBytecode(generationContext))
-                .putField(declaringClass, name, fieldType);
+        return emitAsBytecodeNode();
     }
 
     @Override

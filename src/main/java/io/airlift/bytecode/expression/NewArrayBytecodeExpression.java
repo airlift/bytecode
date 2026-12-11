@@ -14,18 +14,19 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
-import io.airlift.bytecode.instruction.TypeInstruction;
 import jakarta.annotation.Nullable;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static io.airlift.bytecode.ArrayOpCode.getArrayOpCode;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
+import static io.airlift.bytecode.instruction.Constant.emitInt;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
 
@@ -64,30 +65,30 @@ class NewArrayBytecodeExpression
     }
 
     @Override
-    public BytecodeNode getBytecode(MethodGenerationContext generationContext)
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
     {
-        BytecodeBlock bytecodeBlock;
+        length.accept(visitor, generationContext);
         if (elementType.isPrimitive()) {
-            bytecodeBlock = new BytecodeBlock()
-                    .append(length)
-                    .append(TypeInstruction.newPrimitiveArray(elementType));
+            visitor.visitIntInsn(Opcodes.NEWARRAY, getArrayOpCode(elementType).getAtype());
         }
         else {
-            bytecodeBlock = new BytecodeBlock()
-                    .append(length)
-                    .append(TypeInstruction.newObjectArray(elementType));
+            visitor.visitTypeInsn(Opcodes.ANEWARRAY, elementType.getClassName());
         }
         if (elements != null) {
-            for (int i = 0; i < elements.size(); i++) {
-                BytecodeExpression element = elements.get(i);
-                bytecodeBlock
-                        .dup()
-                        .append(constantInt(i))
-                        .append(element)
-                        .append(getArrayOpCode(elementType).getStore());
+            int storeOpcode = getArrayOpCode(elementType).getStore().getOpCode();
+            for (int i = 0, size = elements.size(); i < size; i++) {
+                visitor.visitInsn(Opcodes.DUP);
+                emitInt(visitor, i);
+                elements.get(i).accept(visitor, generationContext);
+                visitor.visitInsn(storeOpcode);
             }
         }
-        return bytecodeBlock;
+    }
+
+    @Override
+    public BytecodeNode getBytecode(MethodGenerationContext generationContext)
+    {
+        return emitAsBytecodeNode();
     }
 
     @Override

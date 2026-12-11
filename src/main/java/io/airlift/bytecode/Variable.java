@@ -16,6 +16,7 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.expression.BytecodeExpression;
 import io.airlift.bytecode.instruction.VariableInstruction;
+import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
@@ -59,6 +60,17 @@ public class Variable
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        // Only bypass getBytecode for standard Variable/Parameter so custom subclasses overriding getBytecode still run
+        if (getClass() == Variable.class || getClass() == Parameter.class) {
+            visitor.visitVarInsn(getType().getLoadOpcode(), generationContext.getVariableSlot(this));
+            return;
+        }
+        super.emitBytecode(visitor, generationContext);
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
         return VariableInstruction.loadVariable(this);
@@ -91,9 +103,15 @@ public class Variable
         }
 
         @Override
+        protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+        {
+            visitor.visitIincInsn(generationContext.getVariableSlot(variable), 1);
+        }
+
+        @Override
         public BytecodeNode getBytecode(MethodGenerationContext generationContext)
         {
-            return VariableInstruction.incrementVariable(variable, (byte) 1);
+            return emitAsBytecodeNode();
         }
 
         @Override
@@ -132,11 +150,16 @@ public class Variable
         }
 
         @Override
+        protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+        {
+            value.accept(visitor, generationContext);
+            visitor.visitVarInsn(variable.getType().getStoreOpcode(), generationContext.getVariableSlot(variable));
+        }
+
+        @Override
         public BytecodeNode getBytecode(MethodGenerationContext generationContext)
         {
-            return new BytecodeBlock()
-                    .append(value)
-                    .putVariable(variable);
+            return emitAsBytecodeNode();
         }
 
         @Override

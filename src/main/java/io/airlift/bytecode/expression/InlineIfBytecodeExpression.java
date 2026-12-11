@@ -14,10 +14,11 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
-import io.airlift.bytecode.instruction.LabelNode;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -43,18 +44,22 @@ class InlineIfBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        Label falseLabel = new Label();
+        Label endLabel = new Label();
+        condition.emitJumpIfFalse(visitor, generationContext, falseLabel);
+        ifTrue.accept(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.GOTO, endLabel);
+        visitor.visitLabel(falseLabel);
+        ifFalse.accept(visitor, generationContext);
+        visitor.visitLabel(endLabel);
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        LabelNode falseLabel = new LabelNode("false");
-        LabelNode endLabel = new LabelNode("end");
-        return new BytecodeBlock()
-                .append(condition)
-                .ifFalseGoto(falseLabel)
-                .append(ifTrue)
-                .gotoLabel(endLabel)
-                .visitLabel(falseLabel)
-                .append(ifFalse)
-                .visitLabel(endLabel);
+        return emitAsBytecodeNode();
     }
 
     @Override
