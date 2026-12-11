@@ -19,9 +19,12 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static io.airlift.bytecode.Access.ABSTRACT;
 import static io.airlift.bytecode.Access.FINAL;
+import static io.airlift.bytecode.Access.INTERFACE;
 import static io.airlift.bytecode.Access.PUBLIC;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.a;
@@ -34,6 +37,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestMethodDefinition
 {
+    @Test
+    void testSingleUseParameters()
+    {
+        ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC), "test/Parameters", type(Object.class));
+        Parameter id = arg("id", long.class);
+        Parameter value = arg("value", String.class);
+        MethodDefinition method = classDefinition.declareMethod(a(PUBLIC, STATIC), "lookup", type(String.class), Stream.of(id, value)::iterator);
+
+        assertThat(method.getParameters()).containsExactly(id, value);
+        assertThat(method.getScope().getVariables()).containsExactly(id, value);
+        assertThat(method.getMethodDescriptor()).isEqualTo("(JLjava/lang/String;)Ljava/lang/String;");
+    }
+
+    @Test
+    void testGenericMethodSignatures()
+            throws Exception
+    {
+        ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC, INTERFACE, ABSTRACT), "test/GenericMethods", type(Object.class));
+        ParameterizedType strings = type(List.class, String.class);
+        classDefinition.declareMethod(a(PUBLIC, ABSTRACT), "accept", type(void.class), arg("values", strings), arg("id", long.class));
+        classDefinition.declareMethod(a(PUBLIC, ABSTRACT), "values", strings);
+
+        Class<?> clazz = classGenerator(getClass().getClassLoader()).defineClass(classDefinition, Object.class);
+        Method accept = clazz.getMethod("accept", List.class, long.class);
+        assertThat(accept.getGenericParameterTypes()[0].getTypeName()).isEqualTo("java.util.List<java.lang.String>");
+        assertThat(clazz.getMethod("values").getGenericReturnType().getTypeName()).isEqualTo("java.util.List<java.lang.String>");
+    }
+
     @Test
     void testParameterAnnotations()
             throws Exception
