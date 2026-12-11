@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentMap;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-public class DynamicClassLoader
+public final class DynamicClassLoader
         extends ClassLoader
 {
     private final ConcurrentMap<String, byte[]> pendingClasses = new ConcurrentHashMap<>();
@@ -55,6 +55,21 @@ public class DynamicClassLoader
     public Class<?> defineClass(String className, byte[] bytecode)
     {
         return defineClass(className, bytecode, 0, bytecode.length);
+    }
+
+    Class<?> defineSingleClass(String className, byte[] bytecode)
+    {
+        checkArgument(pendingClasses.putIfAbsent(className, bytecode) == null, "The class %s has already been defined", className);
+        try {
+            return loadClass(className);
+        }
+        catch (ClassNotFoundException e) {
+            // this should never happen
+            throw new RuntimeException(e);
+        }
+        finally {
+            pendingClasses.remove(className);
+        }
     }
 
     public Map<String, Class<?>> defineClasses(Map<String, byte[]> newClasses)
@@ -111,12 +126,11 @@ public class DynamicClassLoader
                 return resolveClass(cachedClass, resolve);
             }
 
-            try {
-                Class<?> clazz = findClass(name);
-                return resolveClass(clazz, resolve);
-            }
-            catch (ClassNotFoundException ignored) {
-                // not a local class
+            if (!pendingClasses.isEmpty()) {
+                byte[] bytecode = pendingClasses.get(name);
+                if (bytecode != null) {
+                    return resolveClass(defineClass(name, bytecode), resolve);
+                }
             }
 
             if (overrideClassLoader.isPresent()) {
