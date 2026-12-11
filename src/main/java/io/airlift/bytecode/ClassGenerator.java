@@ -13,7 +13,6 @@
  */
 package io.airlift.bytecode;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.Reflection;
 
@@ -25,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import static com.google.common.collect.MoreCollectors.onlyElement;
 import static io.airlift.bytecode.ClassInfoLoader.createClassInfoLoader;
 import static java.util.Objects.requireNonNull;
 
@@ -109,8 +107,11 @@ public class ClassGenerator
 
     public <T> Class<? extends T> defineClass(ClassDefinition classDefinition, Class<T> superType)
     {
-        Map<String, Class<?>> classes = defineClasses(ImmutableList.of(classDefinition));
-        return classes.values().stream().collect(onlyElement()).asSubclass(superType);
+        ClassInfoLoader classInfoLoader = createClassInfoLoader(classDefinition, classLoader);
+        byte[] bytecode = byteCodeGenerator.generateByteCode(classInfoLoader, classDefinition);
+        Class<?> clazz = classLoader.defineSingleClass(classDefinition.getType().getJavaClassName(), bytecode);
+        initializeClass(clazz);
+        return clazz.asSubclass(superType);
     }
 
     public Map<String, Class<?>> defineClasses(List<ClassDefinition> classDefinitions)
@@ -124,16 +125,20 @@ public class ClassGenerator
         }
 
         Map<String, Class<?>> classes = classLoader.defineClasses(bytecodes);
+        for (Class<?> clazz : classes.values()) {
+            initializeClass(clazz);
+        }
 
+        return classes;
+    }
+
+    private static void initializeClass(Class<?> clazz)
+    {
         try {
-            for (Class<?> clazz : classes.values()) {
-                Reflection.initialize(clazz);
-            }
+            Reflection.initialize(clazz);
         }
         catch (VerifyError e) {
             throw new RuntimeException(e);
         }
-
-        return classes;
     }
 }
