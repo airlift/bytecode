@@ -19,11 +19,13 @@ import org.objectweb.asm.ClassVisitor;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static io.airlift.bytecode.Access.INTERFACE;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.a;
@@ -41,6 +43,7 @@ public class ClassDefinition
     private final List<AnnotationDefinition> annotations = new ArrayList<>();
     private final List<FieldDefinition> fields = new ArrayList<>();
     private final List<MethodDefinition> methods = new ArrayList<>();
+    private final Set<MethodSignature> methodSignatures = new HashSet<>();
     private final MethodDefinition classInitializer;
     private String source;
     private String debug;
@@ -253,6 +256,8 @@ public class ClassDefinition
 
     public ClassDefinition addMethod(MethodDefinition method)
     {
+        // Only declareMethod rejects duplicate signatures, but it must see methods added here too.
+        methodSignatures.add(new MethodSignature(method.getName(), method.getParameterTypes()));
         methods.add(method);
         return this;
     }
@@ -280,14 +285,14 @@ public class ClassDefinition
             Iterable<Parameter> parameters)
     {
         MethodDefinition methodDefinition = new MethodDefinition(this, access, name, returnType, parameters);
-        for (MethodDefinition method : methods) {
-            if (name.equals(method.getName()) && method.getParameterTypes().equals(methodDefinition.getParameterTypes())) {
-                throw new IllegalArgumentException("Method with same name and signature already exists: " + name);
-            }
-        }
+        checkArgument(methodSignatures.add(new MethodSignature(name, methodDefinition.getParameterTypes())),
+                "Method with same name and signature already exists: %s",
+                name);
         methods.add(methodDefinition);
         return methodDefinition;
     }
+
+    private record MethodSignature(String name, List<ParameterizedType> parameterTypes) {}
 
     public static String genericClassSignature(
             ParameterizedType classType,
