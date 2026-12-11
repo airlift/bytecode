@@ -16,7 +16,6 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.tree.InsnNode;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -263,7 +262,7 @@ public class MethodDefinition
             generationContext.enterScope(scope);
             body.accept(methodVisitor, generationContext);
             if (addReturn) {
-                new InsnNode(RETURN).accept(methodVisitor);
+                methodVisitor.visitInsn(RETURN);
             }
             generationContext.exitScope(scope);
         }
