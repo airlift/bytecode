@@ -14,10 +14,12 @@
 package io.airlift.bytecode;
 
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.Opcodes;
 
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.ParameterizedType.typeFromJavaClassName;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestParameterizedType
 {
@@ -58,5 +60,33 @@ class TestParameterizedType
         assertThat(type(int[].class).getType()).isEqualTo("[I");
         assertThat(type(long[][].class).getType()).isEqualTo("[[J");
         assertThat(type(String[].class).getType()).isEqualTo("[Ljava/lang/String;");
+    }
+
+    @Test
+    void testLoadAndStoreOpcodes()
+    {
+        assertThat(type(boolean.class).getLoadOpcode()).isEqualTo(Opcodes.ILOAD);
+        assertThat(type(boolean.class).getStoreOpcode()).isEqualTo(Opcodes.ISTORE);
+        assertThat(type(byte.class).getLoadOpcode()).isEqualTo(Opcodes.ILOAD);
+        assertThat(type(byte.class).getStoreOpcode()).isEqualTo(Opcodes.ISTORE);
+        assertThat(type(char.class).getLoadOpcode()).isEqualTo(Opcodes.ILOAD);
+        assertThat(type(char.class).getStoreOpcode()).isEqualTo(Opcodes.ISTORE);
+        assertThat(type(short.class).getLoadOpcode()).isEqualTo(Opcodes.ILOAD);
+        assertThat(type(short.class).getStoreOpcode()).isEqualTo(Opcodes.ISTORE);
+        assertThat(type(int.class).getLoadOpcode()).isEqualTo(Opcodes.ILOAD);
+        assertThat(type(int.class).getStoreOpcode()).isEqualTo(Opcodes.ISTORE);
+        assertThat(type(long.class).getLoadOpcode()).isEqualTo(Opcodes.LLOAD);
+        assertThat(type(long.class).getStoreOpcode()).isEqualTo(Opcodes.LSTORE);
+        assertThat(type(float.class).getLoadOpcode()).isEqualTo(Opcodes.FLOAD);
+        assertThat(type(float.class).getStoreOpcode()).isEqualTo(Opcodes.FSTORE);
+        assertThat(type(double.class).getLoadOpcode()).isEqualTo(Opcodes.DLOAD);
+        assertThat(type(double.class).getStoreOpcode()).isEqualTo(Opcodes.DSTORE);
+        assertThat(type(Object.class).getLoadOpcode()).isEqualTo(Opcodes.ALOAD);
+        assertThat(type(Object.class).getStoreOpcode()).isEqualTo(Opcodes.ASTORE);
+
+        assertThatThrownBy(() -> type(void.class).getLoadOpcode())
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> type(void.class).getStoreOpcode())
+                .isInstanceOf(IllegalStateException.class);
     }
 }

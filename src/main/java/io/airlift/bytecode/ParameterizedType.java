@@ -16,11 +16,13 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.Immutable;
 import jakarta.annotation.Nullable;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 
 import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static java.util.Objects.requireNonNull;
 
 @Immutable
@@ -84,6 +86,7 @@ public class ParameterizedType
     private final Class<?> primitiveType;
     @Nullable
     private final ParameterizedType arrayComponentType;
+    private final int loadOpcode;
 
     // caches of deterministic computations; the benign race is harmless
     @Nullable
@@ -105,6 +108,7 @@ public class ParameterizedType
         this.isInterface = false;
         this.primitiveType = null;
         this.arrayComponentType = null;
+        this.loadOpcode = Opcodes.ALOAD;
     }
 
     private ParameterizedType(Class<?> type)
@@ -118,6 +122,7 @@ public class ParameterizedType
         this.isInterface = type.isInterface();
         this.primitiveType = type.isPrimitive() ? type : null;
         this.arrayComponentType = type.isArray() ? type(type.getComponentType()) : null;
+        this.loadOpcode = computeLoadOpcode(this.primitiveType);
     }
 
     private ParameterizedType(Class<?> type, Class<?>... parameters)
@@ -136,6 +141,7 @@ public class ParameterizedType
         this.isInterface = type.isInterface();
         this.primitiveType = type.isPrimitive() ? type : null;
         this.arrayComponentType = type.isArray() ? type(type.getComponentType()) : null;
+        this.loadOpcode = computeLoadOpcode(this.primitiveType);
     }
 
     private ParameterizedType(Class<?> type, ParameterizedType... parameters)
@@ -154,6 +160,27 @@ public class ParameterizedType
         this.isInterface = type.isInterface();
         this.primitiveType = type.isPrimitive() ? type : null;
         this.arrayComponentType = type.isArray() ? type(type.getComponentType()) : null;
+        this.loadOpcode = computeLoadOpcode(this.primitiveType);
+    }
+
+    private static int computeLoadOpcode(@Nullable Class<?> primitiveType)
+    {
+        if (primitiveType == null) {
+            return Opcodes.ALOAD;
+        }
+        if (primitiveType == void.class) {
+            return -1;
+        }
+        if (primitiveType == long.class) {
+            return Opcodes.LLOAD;
+        }
+        if (primitiveType == float.class) {
+            return Opcodes.FLOAD;
+        }
+        if (primitiveType == double.class) {
+            return Opcodes.DLOAD;
+        }
+        return Opcodes.ILOAD;
     }
 
     public String getClassName()
@@ -186,8 +213,36 @@ public class ParameterizedType
         return Type.getObjectType(className);
     }
 
+    /**
+     * JVM local-variable load opcode ({@code ILOAD}, {@code LLOAD}, {@code FLOAD},
+     * {@code DLOAD}, or {@code ALOAD}) for a value of this type.
+     *
+     * @throws IllegalStateException if this type is {@code void}
+     */
+    public int getLoadOpcode()
+    {
+        checkState(loadOpcode != -1, "void type cannot be loaded");
+        return loadOpcode;
+    }
+
+    /**
+     * JVM local-variable store opcode ({@code ISTORE}, {@code LSTORE}, {@code FSTORE},
+     * {@code DSTORE}, or {@code ASTORE}) for a value of this type.
+     *
+     * @throws IllegalStateException if this type is {@code void}
+     */
+    public int getStoreOpcode()
+    {
+        checkState(loadOpcode != -1, "void type cannot be stored");
+        // ILOAD..ALOAD (21..25) and ISTORE..ASTORE (54..58) are laid out in parallel
+        return loadOpcode + (Opcodes.ISTORE - Opcodes.ILOAD);
+    }
+
     public String getGenericSignature()
     {
+        if (parameters.isEmpty()) {
+            return type;
+        }
         String genericSignature = this.genericSignature;
         if (genericSignature == null) {
             genericSignature = computeGenericSignature();
@@ -202,15 +257,11 @@ public class ParameterizedType
             return type;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append('L').append(className);
-        if (!parameters.isEmpty()) {
-            sb.append("<");
-            for (String parameterType : parameters) {
-                sb.append(parameterType);
-            }
-            sb.append(">");
+        sb.append('L').append(className).append('<');
+        for (String parameterType : parameters) {
+            sb.append(parameterType);
         }
-        sb.append(";");
+        sb.append(">;");
         return sb.toString();
     }
 
