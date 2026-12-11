@@ -14,8 +14,6 @@
 package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Lists;
-import com.google.common.collect.Streams;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.tree.InsnNode;
@@ -52,6 +50,7 @@ public class MethodDefinition
     private String comment;
 
     private final String methodDescriptor;
+    private final String signature;
 
     public MethodDefinition(
             ClassDefinition declaringClass,
@@ -70,16 +69,6 @@ public class MethodDefinition
             ParameterizedType returnType,
             Iterable<Parameter> parameters)
     {
-        // JVMS 4.3.3: at most 255 parameter slots, where long and double take
-        // two slots and instance methods use one slot for "this"
-        int parameterSlots = Streams.stream(parameters)
-                .mapToInt(parameter -> parameter.getType().getSlotSize())
-                .sum();
-        if (!access.contains(STATIC)) {
-            parameterSlots++;
-        }
-        checkArgument(parameterSlots <= 255, "Too many parameters for method: %s slots used, at most 255 allowed", parameterSlots);
-
         this.declaringClass = declaringClass;
         body = new BytecodeBlock();
 
@@ -87,13 +76,28 @@ public class MethodDefinition
         this.name = name;
         this.returnType = requireNonNullElseGet(returnType, () -> type(void.class));
         this.parameters = ImmutableList.copyOf(parameters);
-        this.parameterTypes = Lists.transform(this.parameters, Parameter::getType);
-        this.methodDescriptor = methodDescription(this.returnType, this.parameterTypes);
+
+        // JVMS 4.3.3: at most 255 parameter slots, where long and double take
+        // two slots and instance methods use one slot for "this"
+        int parameterSlots = access.contains(STATIC) ? 0 : 1;
+        boolean generic = this.returnType.isGeneric();
+        ImmutableList.Builder<ParameterizedType> builder = ImmutableList.builderWithExpectedSize(this.parameters.size());
+        for (Parameter parameter : this.parameters) {
+            ParameterizedType type = parameter.getType();
+            builder.add(type);
+            parameterSlots += type.getSlotSize();
+            generic |= type.isGeneric();
+        }
+        checkArgument(parameterSlots <= 255, "Too many parameters for method: %s slots used, at most 255 allowed", parameterSlots);
+        this.parameterTypes = builder.build();
+        this.methodDescriptor = methodDescription(this.returnType, parameterTypes);
+        this.signature = generic ? genericMethodSignature(this.returnType, parameterTypes) : methodDescriptor;
+
         Optional<ParameterizedType> thisType = Optional.empty();
         if (!declaringClass.isInterface() && !access.contains(STATIC)) {
             thisType = Optional.of(declaringClass.getType());
         }
-        scope = new Scope(thisType, parameters);
+        scope = new Scope(thisType, this.parameters);
     }
 
     public ClassDefinition getDeclaringClass()
@@ -232,7 +236,7 @@ public class MethodDefinition
                 toAccessModifier(access),
                 name,
                 getMethodDescriptor(),
-                genericMethodSignature(returnType, parameterTypes),
+                signature,
                 exceptions);
 
         if (methodVisitor == null) {
