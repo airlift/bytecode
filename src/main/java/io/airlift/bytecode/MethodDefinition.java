@@ -30,6 +30,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.toAccessModifier;
 import static io.airlift.bytecode.ParameterizedType.type;
+import static java.util.Objects.checkIndex;
 import static java.util.Objects.requireNonNullElseGet;
 import static java.util.stream.Collectors.joining;
 import static org.objectweb.asm.Opcodes.RETURN;
@@ -44,7 +45,7 @@ public class MethodDefinition
     private final ParameterizedType returnType;
     private final List<Parameter> parameters;
     private final List<ParameterizedType> parameterTypes;
-    private final List<List<AnnotationDefinition>> parameterAnnotations;
+    private List<List<AnnotationDefinition>> parameterAnnotations = ImmutableList.of();
     private final List<ParameterizedType> exceptions = new ArrayList<>();
 
     private final BytecodeBlock body;
@@ -88,9 +89,6 @@ public class MethodDefinition
         this.parameters = ImmutableList.copyOf(parameters);
         this.parameterTypes = Lists.transform(this.parameters, Parameter::getType);
         this.methodDescriptor = methodDescription(this.returnType, this.parameterTypes);
-        this.parameterAnnotations = Streams.stream(parameters)
-                .map(_ -> new ArrayList<AnnotationDefinition>())
-                .collect(toImmutableList());
         Optional<ParameterizedType> thisType = Optional.empty();
         if (!declaringClass.isInterface() && !access.contains(STATIC)) {
             thisType = Optional.of(declaringClass.getType());
@@ -110,6 +108,10 @@ public class MethodDefinition
 
     public List<AnnotationDefinition> getParameterAnnotations(int index)
     {
+        if (parameterAnnotations.isEmpty()) {
+            checkIndex(index, parameters.size());
+            return ImmutableList.of();
+        }
         return ImmutableList.copyOf(parameterAnnotations.get(index));
     }
 
@@ -199,13 +201,16 @@ public class MethodDefinition
 
     public AnnotationDefinition declareParameterAnnotation(Class<?> type, int parameterIndex)
     {
-        AnnotationDefinition annotationDefinition = new AnnotationDefinition(type);
-        parameterAnnotations.get(parameterIndex).add(annotationDefinition);
-        return annotationDefinition;
+        return declareParameterAnnotation(type(type), parameterIndex);
     }
 
     public AnnotationDefinition declareParameterAnnotation(ParameterizedType type, int parameterIndex)
     {
+        if (parameterAnnotations.isEmpty()) {
+            parameterAnnotations = parameters.stream()
+                    .map(_ -> new ArrayList<AnnotationDefinition>())
+                    .collect(toImmutableList());
+        }
         AnnotationDefinition annotationDefinition = new AnnotationDefinition(type);
         parameterAnnotations.get(parameterIndex).add(annotationDefinition);
         return annotationDefinition;
@@ -241,8 +246,7 @@ public class MethodDefinition
 
         // visit parameter annotations
         for (int parameterIndex = 0; parameterIndex < parameterAnnotations.size(); parameterIndex++) {
-            List<AnnotationDefinition> parameterAnnotations1 = this.parameterAnnotations.get(parameterIndex);
-            for (AnnotationDefinition parameterAnnotation : parameterAnnotations1) {
+            for (AnnotationDefinition parameterAnnotation : parameterAnnotations.get(parameterIndex)) {
                 parameterAnnotation.visitParameterAnnotation(parameterIndex, methodVisitor);
             }
         }
