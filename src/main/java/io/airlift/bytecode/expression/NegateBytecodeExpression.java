@@ -14,10 +14,10 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.OpCode;
+import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
@@ -47,11 +47,16 @@ class NegateBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        value.accept(visitor, generationContext);
+        visitor.visitInsn(negateOpCode.getOpCode());
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(value)
-                .append(negateOpCode);
+        return emitAsBytecodeNode();
     }
 
     @Override

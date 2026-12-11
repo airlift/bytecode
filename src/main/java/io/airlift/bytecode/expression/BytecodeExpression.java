@@ -14,25 +14,24 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Streams;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.FieldDefinition;
 import io.airlift.bytecode.MethodDefinition;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collection;
 import java.util.List;
-import java.util.stream.StreamSupport;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
-import static java.util.Arrays.stream;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -141,9 +140,7 @@ public abstract class BytecodeExpression
         return invoke(
                 method.getName(),
                 type(method.getReturnType()),
-                stream(method.getParameterTypes())
-                        .map(ParameterizedType::type)
-                        .collect(toImmutableList()),
+                toParameterizedTypes(method.getParameterTypes()),
                 parameters);
     }
 
@@ -164,7 +161,7 @@ public abstract class BytecodeExpression
         return invoke(
                 methodName,
                 returnType,
-                Streams.stream(parameters).map(BytecodeExpression::getType).collect(toImmutableList()),
+                extractTypes(parameters),
                 parameters);
     }
 
@@ -173,7 +170,7 @@ public abstract class BytecodeExpression
         return invoke(
                 methodName,
                 type(returnType),
-                StreamSupport.stream(parameterTypes.spliterator(), false).map(ParameterizedType::type).collect(toImmutableList()),
+                toParameterizedTypes(parameterTypes),
                 ImmutableList.copyOf(requireNonNull(parameters, "parameters is null")));
     }
 
@@ -237,7 +234,125 @@ public abstract class BytecodeExpression
     @Override
     public final void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
     {
+        emitBytecode(visitor, generationContext);
+    }
+
+    /**
+     * Emits this expression's instructions directly to {@code visitor}.
+     * The default implementation falls back to {@link #getBytecode(MethodGenerationContext)}.
+     * Subclasses that override this method must emit the same bytecode as {@link #getBytecode(MethodGenerationContext)}.
+     */
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
         getBytecode(generationContext).accept(visitor, generationContext);
+    }
+
+    /**
+     * Emits instructions that evaluate this boolean expression and jump to {@code falseLabel}
+     * if it is {@code false}, consuming the condition and leaving nothing on the operand stack.
+     */
+    public void emitJumpIfFalse(MethodVisitor visitor, MethodGenerationContext generationContext, Label falseLabel)
+    {
+        emitBytecode(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.IFEQ, falseLabel);
+    }
+
+    /**
+     * Emits instructions that evaluate this boolean expression and jump to {@code trueLabel}
+     * if it is {@code true}, consuming the condition and leaving nothing on the operand stack.
+     */
+    public void emitJumpIfTrue(MethodVisitor visitor, MethodGenerationContext generationContext, Label trueLabel)
+    {
+        emitBytecode(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.IFNE, trueLabel);
+    }
+
+    /**
+     * Emits a boolean value ({@code 1} or {@code 0}) on the operand stack by branching via
+     * {@link #emitJumpIfFalse}. Intended for boolean subclasses whose {@link #emitBytecode}
+     * delegates to their jump-based implementation.
+     */
+    protected final void emitBooleanFromJump(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        Label falseLabel = new Label();
+        Label endLabel = new Label();
+        emitJumpIfFalse(visitor, generationContext, falseLabel);
+        visitor.visitInsn(Opcodes.ICONST_1);
+        visitor.visitJumpInsn(Opcodes.GOTO, endLabel);
+        visitor.visitLabel(falseLabel);
+        visitor.visitInsn(Opcodes.ICONST_0);
+        visitor.visitLabel(endLabel);
+    }
+
+    /**
+     * Returns a {@link BytecodeNode} view that delegates emission to {@link #emitBytecode}.
+     * Only subclasses that override {@link #emitBytecode} may return this from {@link #getBytecode};
+     * returning it while relying on the default {@link #emitBytecode} implementation recurses until
+     * {@link StackOverflowError}.
+     */
+    protected final BytecodeNode emitAsBytecodeNode()
+    {
+        return new DirectBytecodeNode(this);
+    }
+
+    private static final class DirectBytecodeNode
+            implements BytecodeNode
+    {
+        private final BytecodeExpression expression;
+
+        private DirectBytecodeNode(BytecodeExpression expression)
+        {
+            this.expression = expression;
+        }
+
+        @Override
+        public List<BytecodeNode> getChildNodes()
+        {
+            return expression.getChildNodes();
+        }
+
+        @Override
+        public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
+        {
+            expression.emitBytecode(visitor, generationContext);
+        }
+
+        @Override
+        public <T> T accept(BytecodeNode parent, BytecodeVisitor<T> visitor)
+        {
+            return expression.accept(parent, visitor);
+        }
+    }
+
+    static ImmutableList<ParameterizedType> toParameterizedTypes(Class<?>[] classes)
+    {
+        ImmutableList.Builder<ParameterizedType> builder = ImmutableList.builderWithExpectedSize(classes.length);
+        for (Class<?> clazz : classes) {
+            builder.add(type(clazz));
+        }
+        return builder.build();
+    }
+
+    static ImmutableList<ParameterizedType> toParameterizedTypes(Iterable<? extends Class<?>> classes)
+    {
+        ImmutableList.Builder<ParameterizedType> builder = classes instanceof Collection<?> collection
+                ? ImmutableList.builderWithExpectedSize(collection.size())
+                : ImmutableList.builder();
+        for (Class<?> clazz : classes) {
+            builder.add(type(clazz));
+        }
+        return builder.build();
+    }
+
+    static ImmutableList<ParameterizedType> extractTypes(Iterable<? extends BytecodeExpression> expressions)
+    {
+        ImmutableList.Builder<ParameterizedType> builder = expressions instanceof Collection<?> collection
+                ? ImmutableList.builderWithExpectedSize(collection.size())
+                : ImmutableList.builder();
+        for (BytecodeExpression expression : expressions) {
+            builder.add(expression.getType());
+        }
+        return builder.build();
     }
 
     @Override

@@ -14,11 +14,11 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
-import io.airlift.bytecode.OpCode;
 import io.airlift.bytecode.ParameterizedType;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -31,8 +31,13 @@ class CastBytecodeExpression
         extends BytecodeExpression
 {
     private static final ParameterizedType OBJECT_TYPE = type(Object.class);
+    private static final int NO_OPCODE = -1;
 
     private final BytecodeExpression instance;
+    private final TypeKind sourceKind;
+    private final TypeKind targetKind;
+    private final int firstOpcode;
+    private final int secondOpcode;
 
     public CastBytecodeExpression(BytecodeExpression instance, ParameterizedType type)
     {
@@ -40,235 +45,204 @@ class CastBytecodeExpression
 
         this.instance = requireNonNull(instance, "instance is null");
 
-        checkArgument(type.getPrimitiveType() != void.class, "Type %s can not be cast to %s", instance.getType(), type);
+        ParameterizedType sourceType = instance.getType();
+        checkArgument(type.getPrimitiveType() != void.class, "Type %s can not be cast to %s", sourceType, type);
 
-        // Call generateBytecode to run the validation logic. The result is thrown away.
-        // Duplicating the validation logic here is error-prone and introduces duplicate code.
-        generateBytecode(instance.getType(), getType());
+        this.sourceKind = getTypeKind(sourceType);
+        this.targetKind = getTypeKind(type);
+
+        int op1 = NO_OPCODE;
+        int op2 = NO_OPCODE;
+        switch (sourceKind) {
+            case PRIMITIVE -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> {
+                        Class<?> sourcePrimitive = sourceType.getPrimitiveType();
+                        Class<?> targetPrimitive = type.getPrimitiveType();
+                        validatePrimitiveCast(sourcePrimitive, targetPrimitive);
+                        op1 = firstPrimitiveCastOpcode(sourcePrimitive, targetPrimitive);
+                        op2 = secondPrimitiveCastOpcode(sourcePrimitive, targetPrimitive);
+                    }
+                    case BOXED_PRIMITIVE -> checkArgument(sourceType.getPrimitiveType() == unwrapPrimitiveType(type), "Type %s can not be cast to %s", sourceType, type);
+                    case OTHER -> checkArgument(OBJECT_TYPE.equals(type), "Type %s can not be cast to %s", sourceType, type);
+                }
+            }
+            case BOXED_PRIMITIVE -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> checkArgument(unwrapPrimitiveType(sourceType) == type.getPrimitiveType(), "Type %s can not be cast to %s", sourceType, type);
+                    case BOXED_PRIMITIVE -> checkArgument(sourceType.equals(type), "Type %s can not be cast to %s", sourceType, type);
+                    case OTHER -> {}
+                }
+            }
+            case OTHER -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> checkArgument(OBJECT_TYPE.equals(sourceType), "Type %s can not be cast to %s", sourceType, type);
+                    case BOXED_PRIMITIVE, OTHER -> {}
+                }
+            }
+        }
+        this.firstOpcode = op1;
+        this.secondOpcode = op2;
+    }
+
+    @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        instance.accept(visitor, generationContext);
+        ParameterizedType sourceType = instance.getType();
+        ParameterizedType targetType = getType();
+        switch (sourceKind) {
+            case PRIMITIVE -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> {
+                        if (firstOpcode != NO_OPCODE) {
+                            visitor.visitInsn(firstOpcode);
+                            if (secondOpcode != NO_OPCODE) {
+                                visitor.visitInsn(secondOpcode);
+                            }
+                        }
+                    }
+                    case BOXED_PRIMITIVE -> visitor.visitMethodInsn(
+                            Opcodes.INVOKESTATIC,
+                            targetType.getClassName(),
+                            "valueOf",
+                            "(" + sourceType.getType() + ")" + targetType.getType(),
+                            false);
+                    case OTHER -> {
+                        Class<?> sourceClass = sourceType.getPrimitiveType();
+                        ParameterizedType wrapped = type(wrap(sourceClass));
+                        visitor.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                wrapped.getClassName(),
+                                "valueOf",
+                                "(" + sourceType.getType() + ")" + wrapped.getType(),
+                                false);
+                        visitor.visitTypeInsn(Opcodes.CHECKCAST, targetType.getClassName());
+                    }
+                }
+            }
+            case BOXED_PRIMITIVE -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> visitor.visitMethodInsn(
+                            Opcodes.INVOKEVIRTUAL,
+                            sourceType.getClassName(),
+                            unboxMethodName(targetType.getPrimitiveType()),
+                            "()" + targetType.getType(),
+                            false);
+                    case BOXED_PRIMITIVE -> {}
+                    case OTHER -> visitor.visitTypeInsn(Opcodes.CHECKCAST, targetType.getClassName());
+                }
+            }
+            case OTHER -> {
+                switch (targetKind) {
+                    case PRIMITIVE -> {
+                        Class<?> targetPrimitive = targetType.getPrimitiveType();
+                        ParameterizedType wrapped = type(wrap(targetPrimitive));
+                        visitor.visitTypeInsn(Opcodes.CHECKCAST, wrapped.getClassName());
+                        visitor.visitMethodInsn(
+                                Opcodes.INVOKEVIRTUAL,
+                                wrapped.getClassName(),
+                                unboxMethodName(targetPrimitive),
+                                "()" + targetType.getType(),
+                                false);
+                    }
+                    case BOXED_PRIMITIVE, OTHER -> visitor.visitTypeInsn(Opcodes.CHECKCAST, targetType.getClassName());
+                }
+            }
+        }
     }
 
     @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(instance.getBytecode(generationContext))
-                .append(generateBytecode(instance.getType(), getType()));
+        return emitAsBytecodeNode();
     }
 
-    private static BytecodeBlock generateBytecode(ParameterizedType sourceType, ParameterizedType targetType)
+    private static String unboxMethodName(Class<?> primitiveType)
     {
-        BytecodeBlock block = new BytecodeBlock();
-
-        return switch (getTypeKind(sourceType)) {
-            case PRIMITIVE -> switch (getTypeKind(targetType)) {
-                case PRIMITIVE -> castPrimitiveToPrimitive(block, sourceType.getPrimitiveType(), targetType.getPrimitiveType());
-                case BOXED_PRIMITVE -> {
-                    checkArgument(sourceType.getPrimitiveType() == unwrapPrimitiveType(targetType), "Type %s can not be cast to %s", sourceType, targetType);
-                    yield block.invokeStatic(targetType, "valueOf", targetType, sourceType);
-                }
-                case OTHER -> {
-                    checkArgument(OBJECT_TYPE.equals(targetType), "Type %s can not be cast to %s", sourceType, targetType);
-                    Class<?> sourceClass = sourceType.getPrimitiveType();
-                    yield block
-                            .invokeStatic(wrap(sourceClass), "valueOf", wrap(sourceClass), sourceClass)
-                            .checkCast(targetType);
-                }
-            };
-            case BOXED_PRIMITVE -> switch (getTypeKind(targetType)) {
-                case PRIMITIVE -> {
-                    checkArgument(unwrapPrimitiveType(sourceType) == targetType.getPrimitiveType(), "Type %s can not be cast to %s", sourceType, targetType);
-                    yield block.invokeVirtual(sourceType, targetType.getPrimitiveType().getSimpleName() + "Value", targetType);
-                }
-                case BOXED_PRIMITVE -> {
-                    checkArgument(sourceType.equals(targetType), "Type %s can not be cast to %s", sourceType, targetType);
-                    yield block;
-                }
-                case OTHER -> block.checkCast(targetType);
-            };
-            case OTHER -> switch (getTypeKind(targetType)) {
-                case PRIMITIVE -> {
-                    checkArgument(OBJECT_TYPE.equals(sourceType), "Type %s can not be cast to %s", sourceType, targetType);
-                    yield block
-                            .checkCast(wrap(targetType.getPrimitiveType()))
-                            .invokeVirtual(wrap(targetType.getPrimitiveType()), targetType.getPrimitiveType().getSimpleName() + "Value", targetType.getPrimitiveType());
-                }
-                case BOXED_PRIMITVE, OTHER -> block.checkCast(targetType);
-            };
+        return switch (primitiveType.getName()) {
+            case "boolean" -> "booleanValue";
+            case "byte" -> "byteValue";
+            case "char" -> "charValue";
+            case "short" -> "shortValue";
+            case "int" -> "intValue";
+            case "long" -> "longValue";
+            case "float" -> "floatValue";
+            case "double" -> "doubleValue";
+            default -> throw new IllegalArgumentException("Unsupported primitive type: " + primitiveType);
         };
     }
 
-    private static BytecodeBlock castPrimitiveToPrimitive(BytecodeBlock block, Class<?> sourceType, Class<?> targetType)
+    private static void validatePrimitiveCast(Class<?> sourceType, Class<?> targetType)
     {
-        if (sourceType == boolean.class) {
-            if (targetType == boolean.class) {
-                return block;
-            }
+        if (sourceType == void.class || targetType == void.class) {
+            throw invalidCast(sourceType, targetType);
         }
-        if (sourceType == byte.class) {
-            if (targetType == byte.class) {
-                return block;
-            }
-            if (targetType == char.class) {
-                return block;
-            }
-            if (targetType == short.class) {
-                return block;
-            }
-            if (targetType == int.class) {
-                return block;
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.I2L);
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.I2F);
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.I2D);
-            }
+        if (sourceType == boolean.class && targetType != boolean.class) {
+            throw invalidCast(sourceType, targetType);
         }
-        if (sourceType == char.class) {
-            if (targetType == byte.class) {
-                return block.append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block;
-            }
-            if (targetType == short.class) {
-                return block;
-            }
-            if (targetType == int.class) {
-                return block;
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.I2L);
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.I2F);
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.I2D);
-            }
+        if (targetType == boolean.class && sourceType != boolean.class && sourceType != int.class) {
+            throw invalidCast(sourceType, targetType);
         }
-        if (sourceType == short.class) {
-            if (targetType == byte.class) {
-                return block.append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block.append(OpCode.I2C);
-            }
-            if (targetType == short.class) {
-                return block;
-            }
-            if (targetType == int.class) {
-                return block;
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.I2L);
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.I2F);
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.I2D);
-            }
-        }
-        if (sourceType == int.class) {
-            if (targetType == boolean.class) {
-                return block;
-            }
-            if (targetType == byte.class) {
-                return block.append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block.append(OpCode.I2C);
-            }
-            if (targetType == short.class) {
-                return block.append(OpCode.I2S);
-            }
-            if (targetType == int.class) {
-                return block;
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.I2L);
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.I2F);
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.I2D);
-            }
+    }
+
+    private static int firstPrimitiveCastOpcode(Class<?> sourceType, Class<?> targetType)
+    {
+        if (sourceType == targetType || targetType == boolean.class) {
+            return NO_OPCODE;
         }
         if (sourceType == long.class) {
-            if (targetType == byte.class) {
-                return block.append(OpCode.L2I).append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block.append(OpCode.L2I).append(OpCode.I2C);
-            }
-            if (targetType == short.class) {
-                return block.append(OpCode.L2I).append(OpCode.I2S);
-            }
-            if (targetType == int.class) {
-                return block.append(OpCode.L2I);
-            }
-            if (targetType == long.class) {
-                return block;
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.L2F);
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.L2D);
-            }
+            return targetType == float.class ? Opcodes.L2F : (targetType == double.class ? Opcodes.L2D : Opcodes.L2I);
         }
         if (sourceType == float.class) {
-            if (targetType == byte.class) {
-                return block.append(OpCode.F2I).append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block.append(OpCode.F2I).append(OpCode.I2C);
-            }
-            if (targetType == short.class) {
-                return block.append(OpCode.F2I).append(OpCode.I2S);
-            }
-            if (targetType == int.class) {
-                return block.append(OpCode.F2I);
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.F2L);
-            }
-            if (targetType == float.class) {
-                return block;
-            }
-            if (targetType == double.class) {
-                return block.append(OpCode.F2D);
-            }
+            return targetType == long.class ? Opcodes.F2L : (targetType == double.class ? Opcodes.F2D : Opcodes.F2I);
         }
         if (sourceType == double.class) {
-            if (targetType == byte.class) {
-                return block.append(OpCode.D2I).append(OpCode.I2B);
-            }
-            if (targetType == char.class) {
-                return block.append(OpCode.D2I).append(OpCode.I2C);
-            }
-            if (targetType == short.class) {
-                return block.append(OpCode.D2I).append(OpCode.I2S);
-            }
-            if (targetType == int.class) {
-                return block.append(OpCode.D2I);
-            }
-            if (targetType == long.class) {
-                return block.append(OpCode.D2L);
-            }
-            if (targetType == float.class) {
-                return block.append(OpCode.D2F);
-            }
-            if (targetType == double.class) {
-                return block;
-            }
+            return targetType == long.class ? Opcodes.D2L : (targetType == float.class ? Opcodes.D2F : Opcodes.D2I);
         }
-        throw new IllegalArgumentException("Type %s can not be cast to %s".formatted(sourceType.getName(), targetType.getName()));
+        // Source is byte, char, short, or int
+        if (targetType == long.class) {
+            return Opcodes.I2L;
+        }
+        if (targetType == float.class) {
+            return Opcodes.I2F;
+        }
+        if (targetType == double.class) {
+            return Opcodes.I2D;
+        }
+        if (targetType == byte.class) {
+            return Opcodes.I2B;
+        }
+        // Preserve previous behavior where byte -> char and char -> short are no-ops
+        if (targetType == char.class && sourceType != byte.class) {
+            return Opcodes.I2C;
+        }
+        if (targetType == short.class && sourceType == int.class) {
+            return Opcodes.I2S;
+        }
+        return NO_OPCODE;
+    }
+
+    private static int secondPrimitiveCastOpcode(Class<?> sourceType, Class<?> targetType)
+    {
+        if (sourceType != long.class && sourceType != float.class && sourceType != double.class) {
+            return NO_OPCODE;
+        }
+        if (targetType == byte.class) {
+            return Opcodes.I2B;
+        }
+        if (targetType == char.class) {
+            return Opcodes.I2C;
+        }
+        if (targetType == short.class) {
+            return Opcodes.I2S;
+        }
+        return NO_OPCODE;
+    }
+
+    private static IllegalArgumentException invalidCast(Class<?> sourceType, Class<?> targetType)
+    {
+        return new IllegalArgumentException("Type %s can not be cast to %s".formatted(sourceType.getName(), targetType.getName()));
     }
 
     private static TypeKind getTypeKind(ParameterizedType type)
@@ -277,22 +251,22 @@ class CastBytecodeExpression
             return TypeKind.PRIMITIVE;
         }
         if (unwrapPrimitiveType(type) != null) {
-            return TypeKind.BOXED_PRIMITVE;
+            return TypeKind.BOXED_PRIMITIVE;
         }
         return TypeKind.OTHER;
     }
 
     private static Class<?> unwrapPrimitiveType(ParameterizedType boxedPrimitiveType)
     {
-        return switch (boxedPrimitiveType.getJavaClassName()) {
-            case "java.lang.Boolean" -> boolean.class;
-            case "java.lang.Byte" -> byte.class;
-            case "java.lang.Character" -> char.class;
-            case "java.lang.Short" -> short.class;
-            case "java.lang.Integer" -> int.class;
-            case "java.lang.Long" -> long.class;
-            case "java.lang.Float" -> float.class;
-            case "java.lang.Double" -> double.class;
+        return switch (boxedPrimitiveType.getClassName()) {
+            case "java/lang/Boolean" -> boolean.class;
+            case "java/lang/Byte" -> byte.class;
+            case "java/lang/Character" -> char.class;
+            case "java/lang/Short" -> short.class;
+            case "java/lang/Integer" -> int.class;
+            case "java/lang/Long" -> long.class;
+            case "java/lang/Float" -> float.class;
+            case "java/lang/Double" -> double.class;
             default -> null;
         };
     }
@@ -311,6 +285,6 @@ class CastBytecodeExpression
 
     private enum TypeKind
     {
-        PRIMITIVE, BOXED_PRIMITVE, OTHER
+        PRIMITIVE, BOXED_PRIMITIVE, OTHER
     }
 }

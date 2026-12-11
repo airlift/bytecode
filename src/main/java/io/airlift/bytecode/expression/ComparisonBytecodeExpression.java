@@ -14,16 +14,16 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.OpCode;
-import io.airlift.bytecode.instruction.JumpInstruction;
-import io.airlift.bytecode.instruction.LabelNode;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static io.airlift.bytecode.OpCode.DCMPG;
 import static io.airlift.bytecode.OpCode.DCMPL;
 import static io.airlift.bytecode.OpCode.FCMPG;
@@ -251,16 +251,17 @@ class ComparisonBytecodeExpression
 
     private static Class<?> getPrimitiveType(BytecodeExpression expression, String name)
     {
-        requireNonNull(expression, name + " is null");
+        checkNotNull(expression, "%s is null", name);
         Class<?> leftType = expression.getType().getPrimitiveType();
-        checkArgument(leftType != null, name + " is not a primitive");
-        checkArgument(leftType != void.class, name + " is void");
+        checkArgument(leftType != null, "%s is not a primitive", name);
+        checkArgument(leftType != void.class, "%s is void", name);
         return leftType;
     }
 
     private final String infixSymbol;
     private final OpCode comparisonInstruction;
     private final OpCode noMatchJumpInstruction;
+    private final OpCode matchJumpInstruction;
     private final BytecodeExpression left;
     private final BytecodeExpression right;
 
@@ -275,30 +276,64 @@ class ComparisonBytecodeExpression
         this.infixSymbol = infixSymbol;
         this.comparisonInstruction = comparisonInstruction;
         this.noMatchJumpInstruction = noMatchJumpInstruction;
+        this.matchJumpInstruction = invertJumpInstruction(noMatchJumpInstruction);
         this.left = left;
         this.right = right;
+    }
+
+    private static OpCode invertJumpInstruction(OpCode jumpInstruction)
+    {
+        return switch (jumpInstruction) {
+            case IFEQ -> IFNE;
+            case IFNE -> IFEQ;
+            case IFLT -> IFGE;
+            case IFGE -> IFLT;
+            case IFGT -> IFLE;
+            case IFLE -> IFGT;
+            case IF_ICMPEQ -> IF_ICMPNE;
+            case IF_ICMPNE -> IF_ICMPEQ;
+            case IF_ICMPLT -> IF_ICMPGE;
+            case IF_ICMPGE -> IF_ICMPLT;
+            case IF_ICMPGT -> IF_ICMPLE;
+            case IF_ICMPLE -> IF_ICMPGT;
+            case IF_ACMPEQ -> IF_ACMPNE;
+            case IF_ACMPNE -> IF_ACMPEQ;
+            default -> throw new IllegalArgumentException("Unsupported jump instruction: " + jumpInstruction);
+        };
+    }
+
+    @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        emitBooleanFromJump(visitor, generationContext);
+    }
+
+    @Override
+    public void emitJumpIfFalse(MethodVisitor visitor, MethodGenerationContext generationContext, Label falseLabel)
+    {
+        emitComparisonJump(visitor, generationContext, noMatchJumpInstruction, falseLabel);
+    }
+
+    @Override
+    public void emitJumpIfTrue(MethodVisitor visitor, MethodGenerationContext generationContext, Label trueLabel)
+    {
+        emitComparisonJump(visitor, generationContext, matchJumpInstruction, trueLabel);
+    }
+
+    private void emitComparisonJump(MethodVisitor visitor, MethodGenerationContext generationContext, OpCode jumpInstruction, Label targetLabel)
+    {
+        left.accept(visitor, generationContext);
+        right.accept(visitor, generationContext);
+        if (comparisonInstruction != null) {
+            visitor.visitInsn(comparisonInstruction.getOpCode());
+        }
+        visitor.visitJumpInsn(jumpInstruction.getOpCode(), targetLabel);
     }
 
     @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        BytecodeBlock block = new BytecodeBlock()
-                .append(left)
-                .append(right);
-
-        if (comparisonInstruction != null) {
-            block.append(comparisonInstruction);
-        }
-
-        LabelNode noMatch = new LabelNode("no_match");
-        LabelNode end = new LabelNode("end");
-        return block
-                .append(new JumpInstruction(noMatchJumpInstruction, noMatch))
-                .push(true)
-                .gotoLabel(end)
-                .append(noMatch)
-                .push(false)
-                .append(end);
+        return emitAsBytecodeNode();
     }
 
     @Override

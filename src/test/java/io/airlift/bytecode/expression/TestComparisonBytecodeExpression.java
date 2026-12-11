@@ -13,20 +13,43 @@
  */
 package io.airlift.bytecode.expression;
 
+import io.airlift.bytecode.BytecodeBlock;
+import io.airlift.bytecode.ClassDefinition;
+import io.airlift.bytecode.MethodDefinition;
+import io.airlift.bytecode.Parameter;
+import io.airlift.bytecode.Variable;
+import io.airlift.bytecode.control.IfStatement;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
+
+import static io.airlift.bytecode.Access.FINAL;
+import static io.airlift.bytecode.Access.PUBLIC;
+import static io.airlift.bytecode.Access.STATIC;
+import static io.airlift.bytecode.Access.a;
+import static io.airlift.bytecode.ClassGenerator.classGenerator;
+import static io.airlift.bytecode.Parameter.arg;
+import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.expression.BytecodeExpressionAssertions.assertBytecodeExpression;
+import static io.airlift.bytecode.expression.BytecodeExpressions.add;
+import static io.airlift.bytecode.expression.BytecodeExpressions.and;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantDouble;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantFalse;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantFloat;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantLong;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantString;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantTrue;
 import static io.airlift.bytecode.expression.BytecodeExpressions.equal;
 import static io.airlift.bytecode.expression.BytecodeExpressions.greaterThan;
 import static io.airlift.bytecode.expression.BytecodeExpressions.greaterThanOrEqual;
+import static io.airlift.bytecode.expression.BytecodeExpressions.inlineIf;
 import static io.airlift.bytecode.expression.BytecodeExpressions.lessThan;
 import static io.airlift.bytecode.expression.BytecodeExpressions.lessThanOrEqual;
+import static io.airlift.bytecode.expression.BytecodeExpressions.not;
 import static io.airlift.bytecode.expression.BytecodeExpressions.notEqual;
+import static io.airlift.bytecode.expression.BytecodeExpressions.or;
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TestComparisonBytecodeExpression
 {
@@ -182,5 +205,80 @@ class TestComparisonBytecodeExpression
         // the byte code is verifying with != but that breaks check style so we use
         assertBytecodeExpression(notEqual(constantString("foo"), constantString("bar")), !"foo".equals("bar"), "(\"foo\" != \"bar\")");
         assertBytecodeExpression(notEqual(constantString("foo"), constantString("foo")), !"foo".equals("foo"), "(\"foo\" != \"foo\")");
+    }
+
+    @Test
+    void testFusedBranchSemantics()
+            throws Exception
+    {
+        ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC, FINAL), "test/FusedComparisonBranches", type(Object.class));
+
+        Parameter leftDouble = arg("left", double.class);
+        Parameter rightDouble = arg("right", double.class);
+        MethodDefinition evaluateDouble = classDefinition.declareMethod(a(PUBLIC, STATIC), "evaluateDouble", type(int.class), leftDouble, rightDouble);
+        Variable mask = evaluateDouble.getScope().declareVariable(int.class, "mask");
+        BytecodeBlock body = evaluateDouble.getBody();
+        body.append(mask.set(constantInt(0)));
+
+        BytecodeExpression[] doubleChecks = {
+                lessThan(leftDouble, rightDouble),
+                lessThanOrEqual(leftDouble, rightDouble),
+                greaterThan(leftDouble, rightDouble),
+                greaterThanOrEqual(leftDouble, rightDouble),
+                equal(leftDouble, rightDouble),
+                notEqual(leftDouble, rightDouble),
+                not(lessThan(leftDouble, rightDouble)),
+                and(greaterThan(leftDouble, constantDouble(0.0)), lessThan(rightDouble, constantDouble(10.0))),
+                or(equal(leftDouble, rightDouble), notEqual(leftDouble, rightDouble)),
+                not(or(lessThan(leftDouble, rightDouble), greaterThan(leftDouble, rightDouble))),
+        };
+
+        for (int i = 0; i < doubleChecks.length; i++) {
+            int bit = 1 << i;
+            body.append(new IfStatement()
+                    .condition(doubleChecks[i])
+                    .ifTrue(mask.set(add(mask, constantInt(bit)))));
+        }
+        body.append(mask.set(inlineIf(
+                and(not(equal(leftDouble, rightDouble)), or(lessThan(leftDouble, rightDouble), greaterThan(leftDouble, rightDouble))),
+                add(mask, constantInt(1 << 10)),
+                mask)));
+        body.append(mask.ret());
+
+        Parameter leftFloat = arg("left", float.class);
+        Parameter rightFloat = arg("right", float.class);
+        MethodDefinition floatLessThan = classDefinition.declareMethod(a(PUBLIC, STATIC), "floatLessThan", type(boolean.class), leftFloat, rightFloat);
+        floatLessThan.getBody()
+                .append(inlineIf(lessThan(leftFloat, rightFloat), constantTrue(), constantFalse()).ret());
+
+        Class<?> clazz = classGenerator(getClass().getClassLoader())
+                .runAsmVerifier(true)
+                .defineClass(classDefinition, Object.class);
+
+        Method evaluateDoubleMethod = clazz.getMethod("evaluateDouble", double.class, double.class);
+        // NaN comparisons (left, right, and both): only notEqual(5), !lt(6), or(eq, neq)(8), !(lt || gt)(9)
+        int nanExpected = (1 << 5) | (1 << 6) | (1 << 8) | (1 << 9);
+        assertThat(evaluateDoubleMethod.invoke(null, Double.NaN, 1.0)).isEqualTo(nanExpected);
+        assertThat(evaluateDoubleMethod.invoke(null, 1.0, Double.NaN)).isEqualTo(nanExpected);
+        assertThat(evaluateDoubleMethod.invoke(null, Double.NaN, Double.NaN)).isEqualTo(nanExpected);
+
+        // 2.0 < 5.0: lt(0), le(1), neq(5), and(7), or(8), inlineIf(10)
+        int lessExpected = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 10);
+        assertThat(evaluateDoubleMethod.invoke(null, 2.0, 5.0)).isEqualTo(lessExpected);
+
+        // 5.0 > 2.0: gt(2), ge(3), neq(5), !lt(6), and(7), or(8), inlineIf(10)
+        int greaterExpected = (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 10);
+        assertThat(evaluateDoubleMethod.invoke(null, 5.0, 2.0)).isEqualTo(greaterExpected);
+
+        // 5.0 == 5.0: le(1), ge(3), eq(4), !lt(6), and(7), or(8), !(lt || gt)(9)
+        int equalExpected = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9);
+        assertThat(evaluateDoubleMethod.invoke(null, 5.0, 5.0)).isEqualTo(equalExpected);
+
+        Method floatLessThanMethod = clazz.getMethod("floatLessThan", float.class, float.class);
+        assertThat(floatLessThanMethod.invoke(null, Float.NaN, 1.0f)).isEqualTo(false);
+        assertThat(floatLessThanMethod.invoke(null, 1.0f, Float.NaN)).isEqualTo(false);
+        assertThat(floatLessThanMethod.invoke(null, 1.0f, 2.0f)).isEqualTo(true);
+        assertThat(floatLessThanMethod.invoke(null, 2.0f, 1.0f)).isEqualTo(false);
+        assertThat(floatLessThanMethod.invoke(null, 2.0f, 2.0f)).isEqualTo(false);
     }
 }

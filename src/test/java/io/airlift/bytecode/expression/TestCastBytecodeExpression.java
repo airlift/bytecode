@@ -17,6 +17,10 @@ import com.google.common.primitives.Primitives;
 import org.junit.jupiter.api.Test;
 
 import static io.airlift.bytecode.expression.BytecodeExpressionAssertions.assertBytecodeExpression;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantDouble;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantFloat;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantLong;
 import static io.airlift.bytecode.expression.BytecodeExpressions.getStatic;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -127,6 +131,33 @@ public class TestCastBytecodeExpression
         assertPrimitiveCast("DOUBLE_FIELD", long.class, (long) DOUBLE_FIELD);
         assertPrimitiveCast("DOUBLE_FIELD", float.class, (float) DOUBLE_FIELD);
         assertPrimitiveCast("DOUBLE_FIELD", double.class, DOUBLE_FIELD);
+    }
+
+    @Test
+    void testNarrowingRoundTrip()
+            throws Exception
+    {
+        // Round-trip back to int with out-of-range values so a dropped I2B/I2C/I2S narrowing opcode cannot hide behind return-type narrowing
+        assertBytecodeExpression(constantInt(70000).cast(byte.class).cast(int.class), (int) (byte) 70000, "((int) ((byte) 70000))");
+        assertBytecodeExpression(constantInt(70000).cast(char.class).cast(int.class), (int) (char) 70000, "((int) ((char) 70000))");
+        assertBytecodeExpression(constantInt(70000).cast(short.class).cast(int.class), (int) (short) 70000, "((int) ((short) 70000))");
+        assertBytecodeExpression(constantInt(-1).cast(char.class).cast(int.class), (int) (char) -1, "((int) ((char) -1))");
+        assertBytecodeExpression(constantInt(-1).cast(short.class).cast(char.class).cast(int.class), (int) (char) (short) -1, "((int) ((char) ((short) -1)))");
+        assertBytecodeExpression(constantInt(300).cast(char.class).cast(byte.class).cast(int.class), (int) (byte) (char) 300, "((int) ((byte) ((char) 300)))");
+        assertBytecodeExpression(constantInt(300).cast(short.class).cast(byte.class).cast(int.class), (int) (byte) (short) 300, "((int) ((byte) ((short) 300)))");
+
+        assertBytecodeExpression(constantLong(70000L).cast(byte.class).cast(int.class), (int) (byte) 70000L, "((int) ((byte) 70000L))");
+        assertBytecodeExpression(constantLong(70000L).cast(char.class).cast(int.class), (int) (char) 70000L, "((int) ((char) 70000L))");
+        assertBytecodeExpression(constantLong(70000L).cast(short.class).cast(int.class), (int) (short) 70000L, "((int) ((short) 70000L))");
+        assertBytecodeExpression(constantLong(1L << 33).cast(int.class), (int) (1L << 33), "((int) " + (1L << 33) + "L)");
+
+        assertBytecodeExpression(constantFloat(70000.5f).cast(byte.class).cast(int.class), (int) (byte) 70000.5f, "((int) ((byte) 70000.5f))");
+        assertBytecodeExpression(constantFloat(70000.5f).cast(char.class).cast(int.class), (int) (char) 70000.5f, "((int) ((char) 70000.5f))");
+        assertBytecodeExpression(constantFloat(70000.5f).cast(short.class).cast(int.class), (int) (short) 70000.5f, "((int) ((short) 70000.5f))");
+
+        assertBytecodeExpression(constantDouble(70000.5).cast(byte.class).cast(int.class), (int) (byte) 70000.5, "((int) ((byte) 70000.5))");
+        assertBytecodeExpression(constantDouble(70000.5).cast(char.class).cast(int.class), (int) (char) 70000.5, "((int) ((char) 70000.5))");
+        assertBytecodeExpression(constantDouble(70000.5).cast(short.class).cast(int.class), (int) (short) 70000.5, "((int) ((short) 70000.5))");
     }
 
     void assertPrimitiveCast(String fieldName, Class<?> castToType, Object expected)

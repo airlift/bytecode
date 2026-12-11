@@ -14,15 +14,20 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static io.airlift.bytecode.MethodDefinition.methodDescription;
+import static io.airlift.bytecode.ParameterizedType.type;
+import static io.airlift.bytecode.instruction.InvokeInstruction.checkUnqualifiedName;
 import static java.util.Objects.requireNonNull;
 
 class InvokeDynamicBytecodeExpression
@@ -31,9 +36,9 @@ class InvokeDynamicBytecodeExpression
     private final Method bootstrapMethod;
     private final List<Object> bootstrapArgs;
     private final String methodName;
-    private final ParameterizedType returnType;
     private final List<BytecodeExpression> parameters;
-    private final List<ParameterizedType> parameterTypes;
+    private final Handle bootstrapMethodHandle;
+    private final String methodDescriptor;
 
     InvokeDynamicBytecodeExpression(
             Method bootstrapMethod,
@@ -47,19 +52,36 @@ class InvokeDynamicBytecodeExpression
         this.bootstrapMethod = requireNonNull(bootstrapMethod, "bootstrapMethod is null");
         this.bootstrapArgs = ImmutableList.copyOf(requireNonNull(bootstrapArgs, "bootstrapArgs is null"));
         this.methodName = requireNonNull(methodName, "methodName is null");
-        this.returnType = requireNonNull(returnType, "returnType is null");
+        requireNonNull(returnType, "returnType is null");
         this.parameters = ImmutableList.copyOf(requireNonNull(parameters, "parameters is null"));
-        this.parameterTypes = ImmutableList.copyOf(requireNonNull(parameterTypes, "parameterTypes is null"));
+        List<ParameterizedType> resolvedParameterTypes = ImmutableList.copyOf(requireNonNull(parameterTypes, "parameterTypes is null"));
+        this.bootstrapMethodHandle = new Handle(
+                Opcodes.H_INVOKESTATIC,
+                type(bootstrapMethod.getDeclaringClass()).getClassName(),
+                bootstrapMethod.getName(),
+                methodDescription(bootstrapMethod.getReturnType(), bootstrapMethod.getParameterTypes()),
+                false);
+        this.methodDescriptor = methodDescription(returnType, resolvedParameterTypes);
+    }
+
+    @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        checkUnqualifiedName(methodName);
+        for (int i = 0, size = parameters.size(); i < size; i++) {
+            parameters.get(i).accept(visitor, generationContext);
+        }
+        visitor.visitInvokeDynamicInsn(
+                methodName,
+                methodDescriptor,
+                bootstrapMethodHandle,
+                bootstrapArgs.toArray());
     }
 
     @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        BytecodeBlock block = new BytecodeBlock();
-        for (BytecodeExpression parameter : parameters) {
-            block.append(parameter);
-        }
-        return block.invokeDynamic(methodName, returnType, parameterTypes, bootstrapMethod, bootstrapArgs);
+        return emitAsBytecodeNode();
     }
 
     @Override

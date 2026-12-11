@@ -14,9 +14,10 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -43,11 +44,16 @@ class InstanceOfBytecodeExpression
     }
 
     @Override
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
+    {
+        instance.accept(visitor, generationContext);
+        visitor.visitTypeInsn(Opcodes.INSTANCEOF, type(type).getClassName());
+    }
+
+    @Override
     public BytecodeNode getBytecode(MethodGenerationContext generationContext)
     {
-        return new BytecodeBlock()
-                .append(instance)
-                .isInstanceOf(type);
+        return emitAsBytecodeNode();
     }
 
     @Override

@@ -14,15 +14,18 @@
 package io.airlift.bytecode.expression;
 
 import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.ParameterizedType;
 import jakarta.annotation.Nullable;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static io.airlift.bytecode.MethodDefinition.methodDescription;
+import static io.airlift.bytecode.instruction.InvokeInstruction.checkUnqualifiedName;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
 
@@ -52,6 +55,9 @@ class InvokeBytecodeExpression
     private final ParameterizedType returnType;
     private final List<BytecodeExpression> parameters;
     private final ImmutableList<ParameterizedType> parameterTypes;
+    // cache of deterministic computation; the benign race is harmless
+    @Nullable
+    private String methodDescriptor;
 
     public InvokeBytecodeExpression(
             @Nullable BytecodeExpression instance,
@@ -72,26 +78,44 @@ class InvokeBytecodeExpression
     }
 
     @Override
-    public BytecodeNode getBytecode(MethodGenerationContext generationContext)
+    protected void emitBytecode(MethodVisitor visitor, MethodGenerationContext generationContext)
     {
-        BytecodeBlock block = new BytecodeBlock();
+        checkUnqualifiedName(methodName);
         if (instance != null) {
-            block.append(instance);
+            instance.accept(visitor, generationContext);
         }
 
-        for (BytecodeExpression parameter : parameters) {
-            block.append(parameter);
+        for (int i = 0, size = parameters.size(); i < size; i++) {
+            parameters.get(i).accept(visitor, generationContext);
         }
 
+        String descriptor = methodDescriptor;
+        if (descriptor == null) {
+            descriptor = methodDescription(returnType, parameterTypes);
+            methodDescriptor = descriptor;
+        }
+
+        int opcode;
+        boolean isInterface;
         if (instance == null) {
-            return block.invokeStatic(methodTargetType, methodName, returnType, parameterTypes);
+            opcode = Opcodes.INVOKESTATIC;
+            isInterface = methodTargetType.isInterface();
         }
         else if (instance.getType().isInterface()) {
-            return block.invokeInterface(methodTargetType, methodName, returnType, parameterTypes);
+            opcode = Opcodes.INVOKEINTERFACE;
+            isInterface = true;
         }
         else {
-            return block.invokeVirtual(methodTargetType, methodName, returnType, parameterTypes);
+            opcode = Opcodes.INVOKEVIRTUAL;
+            isInterface = methodTargetType.isInterface();
         }
+        visitor.visitMethodInsn(opcode, methodTargetType.getClassName(), methodName, descriptor, isInterface);
+    }
+
+    @Override
+    public BytecodeNode getBytecode(MethodGenerationContext generationContext)
+    {
+        return emitAsBytecodeNode();
     }
 
     @Override
