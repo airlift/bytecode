@@ -16,6 +16,7 @@ package io.airlift.bytecode;
 import com.google.common.collect.ImmutableList;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -24,6 +25,7 @@ import static io.airlift.bytecode.Access.FINAL;
 import static io.airlift.bytecode.Access.PUBLIC;
 import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.a;
+import static io.airlift.bytecode.ClassGenerator.classGenerator;
 import static io.airlift.bytecode.Parameter.arg;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +34,29 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestMethodDefinition
 {
+    @Test
+    void testParameterAnnotations()
+            throws Exception
+    {
+        ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC), "test/ParameterAnnotations", type(Object.class));
+        Parameter value = arg("value", String.class);
+        MethodDefinition method = classDefinition.declareMethod(a(PUBLIC, STATIC), "read", type(String.class), arg("id", long.class), value);
+        method.getBody().append(value.ret());
+
+        assertThat(method.getParameterAnnotations(1)).isEmpty();
+        assertThatThrownBy(() -> method.getParameterAnnotations(2)).isInstanceOf(IndexOutOfBoundsException.class);
+        AnnotationDefinition valueAnnotation = method.declareParameterAnnotation(Deprecated.class, 1).setValue("since", "1.0");
+        assertThat(method.getParameterAnnotations(0)).isEmpty();
+        AnnotationDefinition idAnnotation = method.declareParameterAnnotation(type(Deprecated.class), 0).setValue("since", "2.0");
+        assertThat(method.getParameterAnnotations(0)).containsExactly(idAnnotation);
+        assertThat(method.getParameterAnnotations(1)).containsExactly(valueAnnotation);
+
+        Class<?> clazz = classGenerator(getClass().getClassLoader()).defineClass(classDefinition, Object.class);
+        Method read = clazz.getMethod("read", long.class, String.class);
+        assertThat(read.getParameters()[0].getAnnotation(Deprecated.class).since()).isEqualTo("2.0");
+        assertThat(read.getParameters()[1].getAnnotation(Deprecated.class).since()).isEqualTo("1.0");
+    }
+
     @Test
     void testParameterSlotLimit()
     {
