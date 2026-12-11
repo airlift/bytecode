@@ -15,11 +15,13 @@ package io.airlift.bytecode;
 
 import org.objectweb.asm.ClassWriter;
 
-import static io.airlift.bytecode.ParameterizedType.typeFromPathName;
+import static io.airlift.bytecode.ParameterizedType.type;
 
 public class SmartClassWriter
         extends ClassWriter
 {
+    private static final String OBJECT_CLASS_NAME = "java/lang/Object";
+
     private final ClassInfoLoader classInfoLoader;
 
     public SmartClassWriter(ClassInfoLoader classInfoLoader)
@@ -31,8 +33,27 @@ public class SmartClassWriter
     @Override
     protected String getCommonSuperClass(String aType, String bType)
     {
-        ClassInfo aClassInfo = classInfoLoader.loadClassInfo(typeFromPathName(aType));
-        ClassInfo bClassInfo = classInfoLoader.loadClassInfo(typeFromPathName(bType));
+        if (aType.equals(bType)) {
+            return aType;
+        }
+        if (aType.equals(OBJECT_CLASS_NAME) || bType.equals(OBJECT_CLASS_NAME)) {
+            return OBJECT_CLASS_NAME;
+        }
+
+        Class<?> aClass = ClassInfoLoader.tryGetBootstrapJavaClass(aType);
+        Class<?> bClass = ClassInfoLoader.tryGetBootstrapJavaClass(bType);
+        if (aClass != null && bClass != null) {
+            return commonSuperClass(aType, aClass, bType, bClass);
+        }
+
+        ClassInfo aClassInfo = classInfoLoader.loadClassInfo(aType);
+        ClassInfo bClassInfo = classInfoLoader.loadClassInfo(bType);
+
+        aClass = aClassInfo.getLoadedClass();
+        bClass = bClassInfo.getLoadedClass();
+        if (aClass != null && bClass != null) {
+            return commonSuperClass(aType, aClass, bType, bClass);
+        }
 
         if (aClassInfo.isAssignableFrom(bClassInfo)) {
             return aType;
@@ -41,7 +62,7 @@ public class SmartClassWriter
             return bType;
         }
         if (aClassInfo.isInterface() || bClassInfo.isInterface()) {
-            return "java/lang/Object";
+            return OBJECT_CLASS_NAME;
         }
         else {
             do {
@@ -50,5 +71,23 @@ public class SmartClassWriter
             while (!aClassInfo.isAssignableFrom(bClassInfo));
             return aClassInfo.getType().getClassName();
         }
+    }
+
+    private static String commonSuperClass(String aType, Class<?> aClass, String bType, Class<?> bClass)
+    {
+        if (aClass.isAssignableFrom(bClass)) {
+            return aType;
+        }
+        if (bClass.isAssignableFrom(aClass)) {
+            return bType;
+        }
+        if (aClass.isInterface() || bClass.isInterface()) {
+            return OBJECT_CLASS_NAME;
+        }
+        do {
+            aClass = aClass.getSuperclass();
+        }
+        while (!aClass.isAssignableFrom(bClass));
+        return type(aClass).getClassName();
     }
 }

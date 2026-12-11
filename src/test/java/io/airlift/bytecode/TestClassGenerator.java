@@ -21,7 +21,9 @@ import org.objectweb.asm.LimitExceededException;
 import java.io.StringWriter;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +40,7 @@ import static io.airlift.bytecode.Parameter.arg;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.expression.BytecodeExpressions.add;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantInt;
+import static io.airlift.bytecode.expression.BytecodeExpressions.constantNull;
 import static io.airlift.bytecode.expression.BytecodeExpressions.lessThan;
 import static io.airlift.bytecode.expression.BytecodeExpressions.newInstance;
 import static java.nio.file.Files.createTempDirectory;
@@ -161,8 +164,56 @@ class TestClassGenerator
                 .defineClasses(ImmutableList.of(marker, base, left, right));
 
         Method method = classes.get("test.Base").getMethod("pick", boolean.class);
-        assertThat(method.invoke(null, true)).isInstanceOf(classes.get("test.Left"));
-        assertThat(method.invoke(null, false)).isInstanceOf(classes.get("test.Right"));
+        assertThat(method.invoke(null, true)).isExactlyInstanceOf(classes.get("test.Left"));
+        assertThat(method.invoke(null, false)).isExactlyInstanceOf(classes.get("test.Right"));
+    }
+
+    @Test
+    void testCommonSuperClassOfGeneratedAndJdkTypes()
+            throws Exception
+    {
+        ClassDefinition customList = new ClassDefinition(a(PUBLIC, FINAL), "test/CustomList", type(AbstractList.class));
+        customList.declareDefaultConstructor(a(PUBLIC));
+        customList.declareMethod(a(PUBLIC), "get", type(Object.class), arg("index", int.class))
+                .getBody()
+                .append(constantNull(Object.class).ret());
+        customList.declareMethod(a(PUBLIC), "size", type(int.class))
+                .getBody()
+                .append(constantInt(0).ret());
+
+        ClassDefinition caller = new ClassDefinition(a(PUBLIC, FINAL), "test/ListPicker", type(Object.class));
+        Parameter flag = arg("flag", boolean.class);
+
+        // Join a generated AbstractList subclass with JDK LinkedList (exercises mixed generated/loaded branch of ClassInfo.isAssignableFrom)
+        MethodDefinition pickMixed = caller.declareMethod(a(PUBLIC, STATIC), "pickMixed", type(List.class), flag);
+        Variable mixedList = pickMixed.getScope().declareVariable(List.class, "list");
+        pickMixed.getBody()
+                .append(new IfStatement()
+                        .condition(flag)
+                        .ifTrue(mixedList.set(newInstance(customList.getType())))
+                        .ifFalse(mixedList.set(newInstance(LinkedList.class))))
+                .append(mixedList.ret());
+
+        // Join two JDK bootstrap classes (exercises SmartClassWriter bootstrap java/ fast path)
+        MethodDefinition pickJdk = caller.declareMethod(a(PUBLIC, STATIC), "pickJdk", type(List.class), flag);
+        Variable jdkList = pickJdk.getScope().declareVariable(List.class, "list");
+        pickJdk.getBody()
+                .append(new IfStatement()
+                        .condition(flag)
+                        .ifTrue(jdkList.set(newInstance(ArrayList.class)))
+                        .ifFalse(jdkList.set(newInstance(LinkedList.class))))
+                .append(jdkList.ret());
+
+        Map<String, Class<?>> classes = classGenerator(getClass().getClassLoader())
+                .runAsmVerifier(true)
+                .defineClasses(ImmutableList.of(customList, caller));
+
+        Class<?> customListClass = classes.get("test.CustomList");
+        Class<?> callerClass = classes.get("test.ListPicker");
+        assertThat(callerClass.getMethod("pickMixed", boolean.class).invoke(null, true)).isExactlyInstanceOf(customListClass);
+        assertThat(callerClass.getMethod("pickMixed", boolean.class).invoke(null, false)).isExactlyInstanceOf(LinkedList.class);
+        assertThat(callerClass.getMethod("pickJdk", boolean.class).invoke(null, true)).isExactlyInstanceOf(ArrayList.class);
+        assertThat(callerClass.getMethod("pickJdk", boolean.class).invoke(null, false)).isExactlyInstanceOf(LinkedList.class);
     }
 
     @Test
