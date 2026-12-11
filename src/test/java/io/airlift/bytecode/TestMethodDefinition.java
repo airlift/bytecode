@@ -38,6 +38,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TestMethodDefinition
 {
     @Test
+    void testDuplicateMethods()
+    {
+        ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC), "test/Overloads", type(Object.class));
+        MethodDefinition first = new MethodDefinition(classDefinition, a(PUBLIC), "size", type(int.class), arg("values", type(List.class, String.class)));
+        classDefinition.addMethod(first);
+        MethodDefinition second = classDefinition.declareMethod(a(PUBLIC), "size", type(int.class), arg("value", String.class));
+
+        // Return types, parameter names and generic arguments do not distinguish overloads.
+        assertThatThrownBy(() -> classDefinition.declareMethod(a(PUBLIC), "size", type(long.class), arg("items", type(List.class, Integer.class))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Method with same name and signature already exists: size");
+        assertThatThrownBy(() -> classDefinition.declareMethod(a(PUBLIC), "size", type(int.class), arg("value", String.class)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Method with same name and signature already exists: size");
+
+        MethodDefinition third = classDefinition.declareMethod(a(PUBLIC), "length", type(int.class), arg("value", String.class));
+        assertThat(classDefinition.getMethods()).containsExactly(first, second, third);
+    }
+
+    @Test
     void testSingleUseParameters()
     {
         ClassDefinition classDefinition = new ClassDefinition(a(PUBLIC), "test/Parameters", type(Object.class));
