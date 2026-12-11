@@ -30,48 +30,63 @@ import java.util.List;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static io.airlift.bytecode.MethodDefinition.methodDescription;
-import static io.airlift.bytecode.OpCode.ACONST_NULL;
-import static io.airlift.bytecode.OpCode.BIPUSH;
-import static io.airlift.bytecode.OpCode.DCONST_0;
-import static io.airlift.bytecode.OpCode.DCONST_1;
-import static io.airlift.bytecode.OpCode.FCONST_0;
-import static io.airlift.bytecode.OpCode.FCONST_1;
-import static io.airlift.bytecode.OpCode.FCONST_2;
-import static io.airlift.bytecode.OpCode.ICONST_0;
-import static io.airlift.bytecode.OpCode.ICONST_1;
-import static io.airlift.bytecode.OpCode.ICONST_2;
-import static io.airlift.bytecode.OpCode.ICONST_3;
-import static io.airlift.bytecode.OpCode.ICONST_4;
-import static io.airlift.bytecode.OpCode.ICONST_5;
-import static io.airlift.bytecode.OpCode.ICONST_M1;
-import static io.airlift.bytecode.OpCode.LCONST_0;
-import static io.airlift.bytecode.OpCode.LCONST_1;
-import static io.airlift.bytecode.OpCode.SIPUSH;
 import static io.airlift.bytecode.ParameterizedType.type;
-import static io.airlift.bytecode.instruction.FieldInstruction.getStaticInstruction;
-import static io.airlift.bytecode.instruction.InvokeInstruction.invokeStatic;
 import static java.util.Objects.requireNonNull;
 
 public abstract class Constant
         implements InstructionNode
 {
+    private static final int INT_CACHE_MIN = -1;
+    private static final int INT_CACHE_MAX = 127;
+    private static final int LONG_CACHE_MIN = -1;
+    private static final int LONG_CACHE_MAX = 16;
+
+    // Lazy holder avoids static-initialization deadlock between Constant and its public subclasses
+    private static final class Cache
+    {
+        private static final IntConstant[] INT_CACHE = new IntConstant[INT_CACHE_MAX - INT_CACHE_MIN + 1];
+        private static final LongConstant[] LONG_CACHE = new LongConstant[LONG_CACHE_MAX - LONG_CACHE_MIN + 1];
+        private static final NullConstant NULL_CONSTANT = new NullConstant();
+        private static final BooleanConstant TRUE_CONSTANT = new BooleanConstant(true);
+        private static final BooleanConstant FALSE_CONSTANT = new BooleanConstant(false);
+        private static final BoxedBooleanConstant BOXED_TRUE_CONSTANT = new BoxedBooleanConstant(true);
+        private static final BoxedBooleanConstant BOXED_FALSE_CONSTANT = new BoxedBooleanConstant(false);
+        private static final FloatConstant FLOAT_ZERO = new FloatConstant(0.0f);
+        private static final FloatConstant FLOAT_ONE = new FloatConstant(1.0f);
+        private static final FloatConstant FLOAT_TWO = new FloatConstant(2.0f);
+        private static final DoubleConstant DOUBLE_ZERO = new DoubleConstant(0.0d);
+        private static final DoubleConstant DOUBLE_ONE = new DoubleConstant(1.0d);
+
+        static {
+            for (int i = INT_CACHE_MIN; i <= INT_CACHE_MAX; i++) {
+                INT_CACHE[i - INT_CACHE_MIN] = new IntConstant(i);
+            }
+            for (int i = LONG_CACHE_MIN; i <= LONG_CACHE_MAX; i++) {
+                LONG_CACHE[i - LONG_CACHE_MIN] = new LongConstant(i);
+            }
+        }
+    }
+
     public static Constant loadNull()
     {
-        return new NullConstant();
+        return Cache.NULL_CONSTANT;
     }
 
     public static Constant loadBoolean(boolean value)
     {
-        return new BooleanConstant(value);
+        return value ? Cache.TRUE_CONSTANT : Cache.FALSE_CONSTANT;
     }
 
     public static Constant loadBoxedBoolean(boolean value)
     {
-        return new BoxedBooleanConstant(value);
+        return value ? Cache.BOXED_TRUE_CONSTANT : Cache.BOXED_FALSE_CONSTANT;
     }
 
     public static Constant loadInt(int value)
     {
+        if (value >= INT_CACHE_MIN && value <= INT_CACHE_MAX) {
+            return Cache.INT_CACHE[value - INT_CACHE_MIN];
+        }
         return new IntConstant(value);
     }
 
@@ -82,6 +97,16 @@ public abstract class Constant
 
     public static Constant loadFloat(float value)
     {
+        // Compare raw bits so -0.0f is not collapsed into +0.0f
+        if (Float.floatToRawIntBits(value) == 0) {
+            return Cache.FLOAT_ZERO;
+        }
+        if (value == 1.0f) {
+            return Cache.FLOAT_ONE;
+        }
+        if (value == 2.0f) {
+            return Cache.FLOAT_TWO;
+        }
         return new FloatConstant(value);
     }
 
@@ -92,6 +117,9 @@ public abstract class Constant
 
     public static Constant loadLong(long value)
     {
+        if (value >= LONG_CACHE_MIN && value <= LONG_CACHE_MAX) {
+            return Cache.LONG_CACHE[(int) value - LONG_CACHE_MIN];
+        }
         return new LongConstant(value);
     }
 
@@ -102,6 +130,13 @@ public abstract class Constant
 
     public static Constant loadDouble(double value)
     {
+        // Compare raw bits so -0.0d is not collapsed into +0.0d
+        if (Double.doubleToRawLongBits(value) == 0L) {
+            return Cache.DOUBLE_ZERO;
+        }
+        if (value == 1.0d) {
+            return Cache.DOUBLE_ONE;
+        }
         return new DoubleConstant(value);
     }
 
@@ -168,6 +203,73 @@ public abstract class Constant
                 ImmutableList.copyOf(bootstrapArguments));
     }
 
+    public static void emitInt(MethodVisitor visitor, int value)
+    {
+        if (value >= -1 && value <= 5) {
+            // ICONST_M1..ICONST_5 (2..8) are consecutive opcodes centered at ICONST_0 (3)
+            visitor.visitInsn(Opcodes.ICONST_0 + value);
+        }
+        else if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            visitor.visitIntInsn(Opcodes.BIPUSH, value);
+        }
+        else if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            visitor.visitIntInsn(Opcodes.SIPUSH, value);
+        }
+        else {
+            visitor.visitLdcInsn(value);
+        }
+    }
+
+    @SuppressWarnings("FloatingPointEquality")
+    private static void emitFloat(MethodVisitor visitor, float value)
+    {
+        // We can not use "value == 0.0" because when value is "-0.0" the expression
+        // will evaluate to true and we would convert "-0.0" to "0.0" which is
+        // not the same value
+        if (Float.floatToRawIntBits(value) == 0) {
+            visitor.visitInsn(Opcodes.FCONST_0);
+        }
+        else if (value == 1.0f) {
+            visitor.visitInsn(Opcodes.FCONST_1);
+        }
+        else if (value == 2.0f) {
+            visitor.visitInsn(Opcodes.FCONST_2);
+        }
+        else {
+            visitor.visitLdcInsn(value);
+        }
+    }
+
+    private static void emitLong(MethodVisitor visitor, long value)
+    {
+        if (value == 0) {
+            visitor.visitInsn(Opcodes.LCONST_0);
+        }
+        else if (value == 1) {
+            visitor.visitInsn(Opcodes.LCONST_1);
+        }
+        else {
+            visitor.visitLdcInsn(value);
+        }
+    }
+
+    @SuppressWarnings("FloatingPointEquality")
+    private static void emitDouble(MethodVisitor visitor, double value)
+    {
+        // We can not use "value == 0.0" because when value is "-0.0" the expression
+        // will evaluate to true and we would convert "-0.0" to "0.0" which is
+        // not the same value
+        if (Double.doubleToRawLongBits(value) == 0L) {
+            visitor.visitInsn(Opcodes.DCONST_0);
+        }
+        else if (value == 1.0) {
+            visitor.visitInsn(Opcodes.DCONST_1);
+        }
+        else {
+            visitor.visitLdcInsn(value);
+        }
+    }
+
     public abstract Object getValue();
 
     @Override
@@ -202,7 +304,7 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            visitor.visitInsn(ACONST_NULL.getOpCode());
+            visitor.visitInsn(Opcodes.ACONST_NULL);
         }
 
         @Override
@@ -231,12 +333,7 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            if (value) {
-                visitor.visitInsn(ICONST_1.getOpCode());
-            }
-            else {
-                visitor.visitInsn(ICONST_0.getOpCode());
-            }
+            visitor.visitInsn(value ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
         }
 
         @Override
@@ -265,12 +362,7 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            if (value) {
-                getStaticInstruction(Boolean.class, "TRUE", Boolean.class).accept(visitor, generationContext);
-            }
-            else {
-                getStaticInstruction(Boolean.class, "FALSE", Boolean.class).accept(visitor, generationContext);
-            }
+            visitor.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/Boolean", value ? "TRUE" : "FALSE", "Ljava/lang/Boolean;");
         }
 
         @Override
@@ -299,24 +391,7 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            if (value <= Byte.MAX_VALUE && value >= Byte.MIN_VALUE) {
-                switch (value) {
-                    case -1 -> visitor.visitInsn(ICONST_M1.getOpCode());
-                    case 0 -> visitor.visitInsn(ICONST_0.getOpCode());
-                    case 1 -> visitor.visitInsn(ICONST_1.getOpCode());
-                    case 2 -> visitor.visitInsn(ICONST_2.getOpCode());
-                    case 3 -> visitor.visitInsn(ICONST_3.getOpCode());
-                    case 4 -> visitor.visitInsn(ICONST_4.getOpCode());
-                    case 5 -> visitor.visitInsn(ICONST_5.getOpCode());
-                    default -> visitor.visitIntInsn(BIPUSH.getOpCode(), value);
-                }
-            }
-            else if (value <= Short.MAX_VALUE && value >= Short.MIN_VALUE) {
-                visitor.visitIntInsn(SIPUSH.getOpCode(), value);
-            }
-            else {
-                visitor.visitLdcInsn(value);
-            }
+            emitInt(visitor, value);
         }
 
         @Override
@@ -345,8 +420,8 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            loadInt(value).accept(visitor, generationContext);
-            invokeStatic(Integer.class, "valueOf", Integer.class, int.class).accept(visitor, generationContext);
+            emitInt(visitor, value);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false);
         }
 
         @Override
@@ -373,24 +448,9 @@ public abstract class Constant
         }
 
         @Override
-        @SuppressWarnings("FloatingPointEquality")
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            // We can not use "value == 0.0" because when value is "-0.0" the expression
-            // will evaluate to true and we would convert "-0.0" to "0.0" which is
-            // not the same value
-            if (Float.floatToIntBits(value) == Float.floatToIntBits(0.0f)) {
-                visitor.visitInsn(FCONST_0.getOpCode());
-            }
-            else if (value == 1.0f) {
-                visitor.visitInsn(FCONST_1.getOpCode());
-            }
-            else if (value == 2.0f) {
-                visitor.visitInsn(FCONST_2.getOpCode());
-            }
-            else {
-                visitor.visitLdcInsn(value);
-            }
+            emitFloat(visitor, value);
         }
 
         @Override
@@ -419,8 +479,8 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            loadFloat(value).accept(visitor, generationContext);
-            invokeStatic(Float.class, "valueOf", Float.class, float.class).accept(visitor, generationContext);
+            emitFloat(visitor, value);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false);
         }
 
         @Override
@@ -449,15 +509,7 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            if (value == 0) {
-                visitor.visitInsn(LCONST_0.getOpCode());
-            }
-            else if (value == 1) {
-                visitor.visitInsn(LCONST_1.getOpCode());
-            }
-            else {
-                visitor.visitLdcInsn(value);
-            }
+            emitLong(visitor, value);
         }
 
         @Override
@@ -486,8 +538,8 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            loadLong(value).accept(visitor, generationContext);
-            invokeStatic(Long.class, "valueOf", Long.class, long.class).accept(visitor, generationContext);
+            emitLong(visitor, value);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false);
         }
 
         @Override
@@ -514,21 +566,9 @@ public abstract class Constant
         }
 
         @Override
-        @SuppressWarnings("FloatingPointEquality")
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            // We can not use "value == 0.0" because when value is "-0.0" the expression
-            // will evaluate to true and we would convert "-0.0" to "0.0" which is
-            // not the same value
-            if (Double.doubleToLongBits(value) == Double.doubleToLongBits(0.0)) {
-                visitor.visitInsn(DCONST_0.getOpCode());
-            }
-            else if (value == 1.0) {
-                visitor.visitInsn(DCONST_1.getOpCode());
-            }
-            else {
-                visitor.visitLdcInsn(value);
-            }
+            emitDouble(visitor, value);
         }
 
         @Override
@@ -557,8 +597,8 @@ public abstract class Constant
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            loadDouble(value).accept(visitor, generationContext);
-            invokeStatic(Double.class, "valueOf", Double.class, double.class).accept(visitor, generationContext);
+            emitDouble(visitor, value);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false);
         }
 
         @Override
@@ -618,7 +658,7 @@ public abstract class Constant
         {
             if (value.isPrimitive()) {
                 Class<?> wrapper = Primitives.wrap(value.getPrimitiveType());
-                getStaticInstruction(wrapper, "TYPE", Class.class).accept(visitor, generationContext);
+                visitor.visitFieldInsn(Opcodes.GETSTATIC, type(wrapper).getClassName(), "TYPE", "Ljava/lang/Class;");
             }
             else {
                 visitor.visitLdcInsn(Type.getType(value.getType()));

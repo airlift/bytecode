@@ -888,7 +888,7 @@ public class BytecodeBlock
     public BytecodeBlock incrementVariable(Variable variable, byte increment)
     {
         String type = variable.getType().getClassName();
-        checkArgument(ImmutableList.of("byte", "short", "int").contains(type), "variable must be an byte, short or int, but is %s", type);
+        checkArgument("byte".equals(type) || "short".equals(type) || "int".equals(type), "variable must be a byte, short or int, but is %s", type);
         nodes.add(VariableInstruction.incrementVariable(variable, increment));
         return this;
     }

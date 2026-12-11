@@ -17,6 +17,7 @@ import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
+import jakarta.annotation.Nullable;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 
@@ -27,30 +28,38 @@ import static com.google.common.base.MoreObjects.toStringHelper;
 public class LabelNode
         implements InstructionNode
 {
-    private final String name;
+    private final String prefix;
     private final Label label;
+    // cache of deterministic computation; the benign race is harmless
+    @Nullable
+    private String name;
 
     public LabelNode()
     {
         this.label = new Label();
-        this.name = "label@" + label.hashCode();
+        this.prefix = "label";
     }
 
     public LabelNode(LabelNode labelNode)
     {
         this.label = labelNode.getLabel();
-        this.name = "label@" + label.hashCode();
+        this.prefix = "label";
     }
 
-    public LabelNode(String name)
+    public LabelNode(String prefix)
     {
         this.label = new Label();
-        this.name = name + "@" + label.hashCode();
+        this.prefix = prefix;
     }
 
     public String getName()
     {
-        return name;
+        String cached = name;
+        if (cached == null) {
+            cached = prefix + "@" + label.hashCode();
+            name = cached;
+        }
+        return cached;
     }
 
     public Label getLabel()
@@ -68,7 +77,7 @@ public class LabelNode
     public String toString()
     {
         return toStringHelper(this)
-                .add("name", name)
+                .add("name", getName())
                 .toString();
     }
 

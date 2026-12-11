@@ -19,14 +19,11 @@ import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.Variable;
 import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Type;
 
 import java.util.List;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
-import static io.airlift.bytecode.OpCode.ILOAD;
-import static io.airlift.bytecode.OpCode.ISTORE;
 
 public abstract class VariableInstruction
         implements InstructionNode
@@ -89,7 +86,8 @@ public abstract class VariableInstruction
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            visitor.visitVarInsn(Type.getType(getVariable().getType().getType()).getOpcode(ILOAD.getOpCode()), generationContext.getVariableSlot(getVariable()));
+            Variable variable = getVariable();
+            visitor.visitVarInsn(variable.getType().getLoadOpcode(), generationContext.getVariableSlot(variable));
         }
 
         @Override
@@ -110,7 +108,8 @@ public abstract class VariableInstruction
         @Override
         public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
         {
-            visitor.visitVarInsn(Type.getType(getVariable().getType().getType()).getOpcode(ISTORE.getOpCode()), generationContext.getVariableSlot(getVariable()));
+            Variable variable = getVariable();
+            visitor.visitVarInsn(variable.getType().getStoreOpcode(), generationContext.getVariableSlot(variable));
         }
 
         @Override
@@ -129,7 +128,7 @@ public abstract class VariableInstruction
         {
             super(variable);
             String type = variable.getType().getClassName();
-            checkArgument(ImmutableList.of("byte", "short", "int").contains(type), "variable must be an byte, short or int, but is %s", type);
+            checkArgument("byte".equals(type) || "short".equals(type) || "int".equals(type), "variable must be a byte, short or int, but is %s", type);
             this.increment = increment;
         }
 

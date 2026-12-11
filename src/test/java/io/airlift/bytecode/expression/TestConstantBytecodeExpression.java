@@ -32,6 +32,7 @@ import static io.airlift.bytecode.expression.BytecodeExpressions.constantLong;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantNull;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantString;
 import static io.airlift.bytecode.expression.BytecodeExpressions.constantTrue;
+import static io.airlift.bytecode.expression.BytecodeExpressions.invokeStatic;
 
 public class TestConstantBytecodeExpression
 {
@@ -84,6 +85,28 @@ public class TestConstantBytecodeExpression
                 constantDynamic("name", List.class, constantBootstrap, 43),
                 ImmutableList.of("name", List.class, 43),
                 "List.class");
+    }
+
+    @Test
+    void testSignedZero()
+            throws Exception
+    {
+        assertBytecodeExpression(
+                invokeStatic(Float.class, "floatToRawIntBits", int.class, constantFloat(0.0f)),
+                Float.floatToRawIntBits(0.0f),
+                "Float.floatToRawIntBits(0.0f)");
+        assertBytecodeExpression(
+                invokeStatic(Float.class, "floatToRawIntBits", int.class, constantFloat(-0.0f)),
+                Float.floatToRawIntBits(-0.0f),
+                "Float.floatToRawIntBits(-0.0f)");
+        assertBytecodeExpression(
+                invokeStatic(Double.class, "doubleToRawLongBits", long.class, constantDouble(0.0)),
+                Double.doubleToRawLongBits(0.0),
+                "Double.doubleToRawLongBits(0.0)");
+        assertBytecodeExpression(
+                invokeStatic(Double.class, "doubleToRawLongBits", long.class, constantDouble(-0.0)),
+                Double.doubleToRawLongBits(-0.0),
+                "Double.doubleToRawLongBits(-0.0)");
     }
 
     public static Object constantBootstrap(Lookup caller, String name, Class<?> type, int index)
