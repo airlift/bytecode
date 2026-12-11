@@ -22,8 +22,6 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static io.airlift.bytecode.Access.INTERFACE;
@@ -39,7 +37,7 @@ public class ClassDefinition
     private final EnumSet<Access> access;
     private final ParameterizedType type;
     private final ParameterizedType superClass;
-    private final List<ParameterizedType> interfaces = new ArrayList<>();
+    private final List<ParameterizedType> interfaces;
     private final List<AnnotationDefinition> annotations = new ArrayList<>();
     private final List<FieldDefinition> fields = new ArrayList<>();
     private final List<MethodDefinition> methods = new ArrayList<>();
@@ -71,7 +69,7 @@ public class ClassDefinition
         this.access = access;
         this.type = type;
         this.superClass = superClass;
-        this.interfaces.addAll(ImmutableList.copyOf(interfaces));
+        this.interfaces = ImmutableList.copyOf(interfaces);
 
         classInitializer = new MethodDefinition(this, a(STATIC), "<clinit>", ParameterizedType.type(void.class), ImmutableList.of());
     }
@@ -103,7 +101,7 @@ public class ClassDefinition
 
     public List<ParameterizedType> getInterfaces()
     {
-        return ImmutableList.copyOf(interfaces);
+        return interfaces;
     }
 
     public List<AnnotationDefinition> getAnnotations()
@@ -134,17 +132,15 @@ public class ClassDefinition
 
     public void visit(ClassVisitor visitor)
     {
-        // Generic signature if super class or any interface is generic
-        String signature = null;
-        if (superClass.isGeneric() || interfaces.stream().anyMatch(ParameterizedType::isGeneric)) {
-            signature = genericClassSignature(superClass, interfaces);
+        boolean generic = superClass.isGeneric();
+        String[] interfaceNames = new String[interfaces.size()];
+        for (int i = 0; i < interfaceNames.length; i++) {
+            ParameterizedType interfaceType = interfaces.get(i);
+            interfaceNames[i] = interfaceType.getClassName();
+            generic |= interfaceType.isGeneric();
         }
-
-        String[] interfaces = new String[this.interfaces.size()];
-        for (int i = 0; i < interfaces.length; i++) {
-            interfaces[i] = this.interfaces.get(i).getClassName();
-        }
-        visitor.visit(V17, getClassAccessFlags(), type.getClassName(), signature, superClass.getClassName(), interfaces);
+        String signature = generic ? genericClassSignature(superClass, interfaces) : null;
+        visitor.visit(V17, getClassAccessFlags(), type.getClassName(), signature, superClass.getClassName(), interfaceNames);
 
         // visit source
         if (source != null) {
@@ -305,9 +301,11 @@ public class ClassDefinition
             ParameterizedType classType,
             List<ParameterizedType> interfaceTypes)
     {
-        return Stream.concat(Stream.of(classType), interfaceTypes.stream())
-                .map(Object::toString)
-                .collect(Collectors.joining());
+        StringBuilder signature = new StringBuilder(classType.getGenericSignature());
+        for (ParameterizedType interfaceType : interfaceTypes) {
+            signature.append(interfaceType.getGenericSignature());
+        }
+        return signature.toString();
     }
 
     @Override

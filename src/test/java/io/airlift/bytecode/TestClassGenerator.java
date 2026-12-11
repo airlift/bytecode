@@ -18,8 +18,10 @@ import io.airlift.bytecode.control.IfStatement;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.LimitExceededException;
 
+import java.io.Serializable;
 import java.io.StringWriter;
 import java.lang.reflect.Method;
+import java.lang.reflect.Type;
 import java.nio.file.Path;
 import java.util.AbstractList;
 import java.util.ArrayList;
@@ -51,6 +53,22 @@ class TestClassGenerator
 {
     private static final int LARGE_METHOD_LOCALS = 300;
     static final int LARGE_METHOD_BRANCHES = 2000;
+
+    @Test
+    void testGenericInterfaceSignature()
+    {
+        ClassDefinition classDefinition = new ClassDefinition(
+                a(PUBLIC, INTERFACE, ABSTRACT),
+                "test/Values",
+                type(Object.class),
+                type(Iterable.class, String.class),
+                type(Serializable.class));
+
+        Class<?> clazz = classGenerator(getClass().getClassLoader()).defineClass(classDefinition, Object.class);
+        assertThat(clazz.getGenericInterfaces())
+                .extracting(Type::getTypeName)
+                .containsExactly("java.lang.Iterable<java.lang.String>", "java.io.Serializable");
+    }
 
     @Test
     void testDefineClasses()
