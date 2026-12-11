@@ -446,7 +446,9 @@ public class InvokeInstruction
         }
     }
 
-    private static void checkUnqualifiedName(String name)
+    private static final CharMatcher INVALID_UNQUALIFIED_NAME_CHARS = CharMatcher.anyOf(".;[/<>");
+
+    public static void checkUnqualifiedName(String name)
     {
         // JVM Specification 4.2.2 Unqualified Names
         requireNonNull(name, "name is null");
@@ -454,7 +456,6 @@ public class InvokeInstruction
         if (name.equals("<init>") || name.equals("<clinit>")) {
             return;
         }
-        CharMatcher invalid = CharMatcher.anyOf(".;[/<>");
-        checkArgument(invalid.matchesNoneOf(name), "invalid name: %s", name);
+        checkArgument(INVALID_UNQUALIFIED_NAME_CHARS.matchesNoneOf(name), "invalid name: %s", name);
     }
 }
