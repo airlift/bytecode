@@ -43,9 +43,9 @@
 package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
+import jakarta.annotation.Nullable;
 import org.objectweb.asm.Opcodes;
 
-import java.util.Arrays;
 import java.util.List;
 
 import static io.airlift.bytecode.ParameterizedType.type;
@@ -61,25 +61,38 @@ public class ClassInfo
     private final ClassInfoLoader loader;
     private final ParameterizedType type;
     private final int access;
+    @Nullable
+    private final Class<?> loadedClass;
+    @Nullable
     private final ParameterizedType superClass;
+    @Nullable
     private final List<ParameterizedType> interfaces;
+    @Nullable
+    private ClassInfo cachedSuperclass;
+    private boolean cachedSuperclassInitialized;
+    @Nullable
+    private List<ClassInfo> cachedInterfaces;
 
     ClassInfo(ClassInfoLoader loader, ClassDefinition classDefinition)
     {
-        this(loader,
-                classDefinition.getType(),
-                classDefinition.getClassAccessFlags(),
-                classDefinition.getSuperClass(),
-                classDefinition.getInterfaces());
+        this.loader = requireNonNull(loader, "loader is null");
+        requireNonNull(classDefinition, "classDefinition is null");
+        this.loadedClass = null;
+        this.type = classDefinition.getType();
+        this.access = classDefinition.getClassAccessFlags();
+        this.superClass = classDefinition.getSuperClass();
+        this.interfaces = classDefinition.getInterfaces();
     }
 
     ClassInfo(ClassInfoLoader loader, Class<?> aClass)
     {
-        this(loader,
-                type(aClass),
-                aClass.getModifiers(),
-                aClass.getSuperclass() == null ? null : type(aClass.getSuperclass()),
-                Arrays.stream(aClass.getInterfaces()).map(ParameterizedType::type).toList());
+        this.loader = requireNonNull(loader, "loader is null");
+        requireNonNull(aClass, "aClass is null");
+        this.loadedClass = aClass;
+        this.type = type(aClass);
+        this.access = aClass.getModifiers();
+        this.superClass = null;
+        this.interfaces = null;
     }
 
     ClassInfo(ClassInfoLoader loader, ParameterizedType type, int access, ParameterizedType superClass, Iterable<ParameterizedType> interfaces)
@@ -89,10 +102,17 @@ public class ClassInfo
         requireNonNull(interfaces, "interfaces is null");
 
         this.loader = loader;
+        this.loadedClass = null;
         this.type = type;
         this.access = access;
         this.superClass = superClass;
         this.interfaces = ImmutableList.copyOf(interfaces);
+    }
+
+    @Nullable
+    Class<?> getLoadedClass()
+    {
+        return loadedClass;
     }
 
     public ParameterizedType getType()
@@ -107,33 +127,54 @@ public class ClassInfo
 
     public ClassInfo getSuperclass()
     {
-        if (superClass == null) {
-            return null;
+        if (!cachedSuperclassInitialized) {
+            ParameterizedType superType;
+            if (loadedClass != null) {
+                Class<?> superClazz = loadedClass.getSuperclass();
+                superType = superClazz == null ? null : type(superClazz);
+            }
+            else {
+                superType = superClass;
+            }
+            cachedSuperclass = superType == null ? null : loader.loadClassInfo(superType);
+            cachedSuperclassInitialized = true;
         }
-        return loader.loadClassInfo(superClass);
+        return cachedSuperclass;
     }
 
     public List<ClassInfo> getInterfaces()
     {
-        if (interfaces == null) {
-            return ImmutableList.of();
+        if (cachedInterfaces == null) {
+            if (loadedClass != null) {
+                Class<?>[] rawInterfaces = loadedClass.getInterfaces();
+                ImmutableList.Builder<ClassInfo> builder = ImmutableList.builderWithExpectedSize(rawInterfaces.length);
+                for (Class<?> rawInterface : rawInterfaces) {
+                    builder.add(loader.loadClassInfo(type(rawInterface)));
+                }
+                cachedInterfaces = builder.build();
+            }
+            else {
+                ImmutableList.Builder<ClassInfo> builder = ImmutableList.builderWithExpectedSize(interfaces.size());
+                for (ParameterizedType interfaceType : interfaces) {
+                    builder.add(loader.loadClassInfo(interfaceType));
+                }
+                cachedInterfaces = builder.build();
+            }
         }
-        ImmutableList.Builder<ClassInfo> builder = ImmutableList.builder();
-        for (ParameterizedType anInterface : interfaces) {
-            builder.add(loader.loadClassInfo(anInterface));
-        }
-        return builder.build();
+        return cachedInterfaces;
     }
 
     boolean isInterface()
     {
-        return (getModifiers() & Opcodes.ACC_INTERFACE) > 0;
+        return (access & Opcodes.ACC_INTERFACE) != 0;
     }
 
     private boolean implementsInterface(ClassInfo that)
     {
         for (ClassInfo classInfo = this; classInfo != null; classInfo = classInfo.getSuperclass()) {
-            for (ClassInfo anInterface : classInfo.getInterfaces()) {
+            List<ClassInfo> classInterfaces = classInfo.getInterfaces();
+            for (int i = 0; i < classInterfaces.size(); i++) {
+                ClassInfo anInterface = classInterfaces.get(i);
                 if (anInterface.type.equals(that.type) || anInterface.implementsInterface(that)) {
                     return true;
                 }
@@ -144,9 +185,8 @@ public class ClassInfo
 
     private boolean isSubclassOf(ClassInfo that)
     {
-        for (ClassInfo classInfo = this; classInfo != null; classInfo = classInfo.getSuperclass()) {
-            if (classInfo.getSuperclass() != null &&
-                    classInfo.getSuperclass().type.equals(that.type)) {
+        for (ClassInfo classInfo = getSuperclass(); classInfo != null; classInfo = classInfo.getSuperclass()) {
+            if (classInfo.type.equals(that.type)) {
                 return true;
             }
         }
@@ -159,19 +199,19 @@ public class ClassInfo
             return true;
         }
 
-        if (that.isSubclassOf(this)) {
+        if (this.loadedClass != null && that.loadedClass != null) {
+            return this.loadedClass.isAssignableFrom(that.loadedClass);
+        }
+
+        if (this.type.equals(that.type) || this.type.equals(OBJECT_TYPE)) {
             return true;
         }
 
-        if (that.implementsInterface(this)) {
-            return true;
+        if (isInterface()) {
+            return that.implementsInterface(this);
         }
 
-        if (that.isInterface() && getType().equals(OBJECT_TYPE)) {
-            return true;
-        }
-
-        return false;
+        return that.isSubclassOf(this);
     }
 
     @Override

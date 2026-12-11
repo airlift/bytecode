@@ -44,6 +44,7 @@ package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import jakarta.annotation.Nullable;
 import org.objectweb.asm.ClassReader;
 
 import java.io.IOException;
@@ -51,68 +52,117 @@ import java.io.InputStream;
 import java.lang.invoke.MethodHandles.Lookup;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 import static io.airlift.bytecode.ParameterizedType.typeFromPathName;
 import static java.util.Objects.requireNonNull;
 
 public class ClassInfoLoader
 {
+    // Only caches bootstrap java/ classes (loaded with null ClassLoader), which never unload
+    private static final ConcurrentMap<String, Class<?>> JAVA_CLASS_CACHE = new ConcurrentHashMap<>();
+
+    @Nullable
+    static Class<?> tryGetBootstrapJavaClass(String internalName)
+    {
+        if (!internalName.startsWith("java/")) {
+            return null;
+        }
+        Class<?> cached = JAVA_CLASS_CACHE.get(internalName);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            Class<?> loaded = Class.forName(internalName.replace('/', '.'), false, null);
+            JAVA_CLASS_CACHE.putIfAbsent(internalName, loaded);
+            return loaded;
+        }
+        catch (ClassNotFoundException ignored) {
+            return null;
+        }
+    }
+
     public static ClassInfoLoader createClassInfoLoader(ClassDefinition classDefinition, Lookup lookup)
     {
-        return new ClassInfoLoader(ImmutableMap.of(classDefinition.getType(), classDefinition), new LookupLoader(lookup));
+        requireNonNull(classDefinition, "classDefinition is null");
+        return new ClassInfoLoader(
+                ImmutableMap.of(classDefinition.getType().getClassName(), classDefinition),
+                new LookupLoader(lookup));
+    }
+
+    static ClassInfoLoader createClassInfoLoader(ClassDefinition classDefinition, ClassLoader classLoader)
+    {
+        requireNonNull(classDefinition, "classDefinition is null");
+        return new ClassInfoLoader(
+                ImmutableMap.of(classDefinition.getType().getClassName(), classDefinition),
+                new ClassLoaderLoader(classLoader));
     }
 
     public static ClassInfoLoader createClassInfoLoader(Iterable<ClassDefinition> classDefinitions, ClassLoader classLoader)
     {
-        ImmutableMap.Builder<ParameterizedType, ClassDefinition> definitions = ImmutableMap.builder();
+        ImmutableMap.Builder<String, ClassDefinition> definitions = ImmutableMap.builder();
         for (ClassDefinition classDefinition : classDefinitions) {
-            definitions.put(classDefinition.getType(), classDefinition);
+            definitions.put(classDefinition.getType().getClassName(), classDefinition);
         }
-        return new ClassInfoLoader(definitions.build(), new ClassLoaderLoader(classLoader));
+        return new ClassInfoLoader(definitions.buildOrThrow(), new ClassLoaderLoader(classLoader));
     }
 
-    private final Map<ParameterizedType, ClassDefinition> classDefinitions;
+    private final Map<String, ClassDefinition> classDefinitions;
     private final Loader loader;
-    private final Map<ParameterizedType, ClassInfo> classInfoCache = new HashMap<>();
+    private final Map<String, ClassInfo> classInfoCache = new HashMap<>();
 
-    private ClassInfoLoader(Map<ParameterizedType, ClassDefinition> classDefinitions, Loader loader)
+    private ClassInfoLoader(Map<String, ClassDefinition> classDefinitions, Loader loader)
     {
-        this.classDefinitions = ImmutableMap.copyOf(classDefinitions);
+        this.classDefinitions = classDefinitions;
         this.loader = loader;
     }
 
     public ClassInfo loadClassInfo(ParameterizedType type)
     {
-        ClassInfo classInfo = classInfoCache.get(type);
+        requireNonNull(type, "type is null");
+        return loadClassInfo(type.getClassName(), type);
+    }
+
+    ClassInfo loadClassInfo(String internalName)
+    {
+        return loadClassInfo(internalName, null);
+    }
+
+    private ClassInfo loadClassInfo(String internalName, @Nullable ParameterizedType type)
+    {
+        ClassInfo classInfo = classInfoCache.get(internalName);
         if (classInfo == null) {
-            classInfo = readClassInfoQuick(type);
-            classInfoCache.put(type, classInfo);
+            classInfo = readClassInfoQuick(internalName, type);
+            classInfoCache.put(internalName, classInfo);
         }
         return classInfo;
     }
 
-    private ClassInfo readClassInfoQuick(ParameterizedType type)
+    private ClassInfo readClassInfoQuick(String internalName, @Nullable ParameterizedType type)
     {
         // check for user supplied class definition
-        ClassDefinition classDefinition = classDefinitions.get(type);
+        ClassDefinition classDefinition = classDefinitions.get(internalName);
         if (classDefinition != null) {
             return new ClassInfo(this, classDefinition);
         }
 
-        // resolve through the loader first: already loaded classes are a cheap
-        // lookup, while reading the class file parses the whole constant pool
-        Optional<Class<?>> clazz = loader.tryLoadClass(type);
-        if (clazz.isPresent()) {
-            return new ClassInfo(this, clazz.orElseThrow());
+        // check the static bootstrap java/ cache first (bootstrap classes never unload),
+        // then resolve through the loader: already loaded classes are a cheap lookup,
+        // while reading the class file parses the whole constant pool
+        Class<?> loadedClass = tryGetBootstrapJavaClass(internalName);
+        if (loadedClass == null) {
+            loadedClass = loader.tryLoadClass(internalName);
+        }
+        if (loadedClass != null) {
+            return new ClassInfo(this, loadedClass);
         }
 
         // fall back to reading the class file
-        ClassReader classReader = loader.createByteCodeClassReader(type)
-                .orElse(null);
+        ClassReader classReader = loader.createByteCodeClassReader(internalName);
         if (classReader == null) {
             // load class directly to throw a descriptive exception
-            return new ClassInfo(this, loader.loadClass(type));
+            return new ClassInfo(this, loader.loadClass(internalName));
         }
 
         // only the header is needed: computing common superclasses for frames
@@ -128,22 +178,25 @@ public class ClassInfoLoader
 
         // read each interface name
         int interfaceCount = classReader.readUnsignedShort(header + 6);
-        ImmutableList.Builder<ParameterizedType> interfaces = ImmutableList.builder();
+        ImmutableList.Builder<ParameterizedType> interfaces = ImmutableList.builderWithExpectedSize(interfaceCount);
         header += 8;
         for (int i = 0; i < interfaceCount; ++i) {
             interfaces.add(typeFromPathName(classReader.readClass(header, buf)));
             header += 2;
         }
-        return new ClassInfo(this, type, access, superClass, interfaces.build());
+        ParameterizedType resolvedType = type != null ? type : typeFromPathName(internalName);
+        return new ClassInfo(this, resolvedType, access, superClass, interfaces.build());
     }
 
     private interface Loader
     {
-        Optional<Class<?>> tryLoadClass(ParameterizedType type);
+        @Nullable
+        Class<?> tryLoadClass(String internalName);
 
-        Optional<ClassReader> createByteCodeClassReader(ParameterizedType type);
+        @Nullable
+        ClassReader createByteCodeClassReader(String internalName);
 
-        Class<?> loadClass(ParameterizedType type);
+        Class<?> loadClass(String internalName);
     }
 
     private static class LookupLoader
@@ -157,30 +210,32 @@ public class ClassInfoLoader
         }
 
         @Override
-        public Optional<Class<?>> tryLoadClass(ParameterizedType type)
+        @Nullable
+        public Class<?> tryLoadClass(String internalName)
         {
             try {
-                return Optional.of(lookup.findClass(type.getJavaClassName()));
+                return lookup.findClass(internalName.replace('/', '.'));
             }
             catch (ClassNotFoundException | IllegalAccessException ignored) {
-                return Optional.empty();
+                return null;
             }
         }
 
         @Override
-        public Optional<ClassReader> createByteCodeClassReader(ParameterizedType type)
+        @Nullable
+        public ClassReader createByteCodeClassReader(String internalName)
         {
-            return Optional.empty();
+            return null;
         }
 
         @Override
-        public Class<?> loadClass(ParameterizedType type)
+        public Class<?> loadClass(String internalName)
         {
             try {
-                return lookup.findClass(type.getJavaClassName());
+                return lookup.findClass(internalName.replace('/', '.'));
             }
             catch (ClassNotFoundException | IllegalAccessException e) {
-                throw new RuntimeException("Class not found " + type, e);
+                throw new RuntimeException("Class not found " + internalName, e);
             }
         }
     }
@@ -196,41 +251,43 @@ public class ClassInfoLoader
         }
 
         @Override
-        public Optional<Class<?>> tryLoadClass(ParameterizedType type)
+        @Nullable
+        public Class<?> tryLoadClass(String internalName)
         {
             try {
                 // load without initializing: already loaded classes resolve
                 // without any class file access
-                return Optional.of(Class.forName(type.getJavaClassName(), false, classLoader));
+                return Class.forName(internalName.replace('/', '.'), false, classLoader);
             }
             catch (ClassNotFoundException | LinkageError ignored) {
-                return Optional.empty();
+                return null;
             }
         }
 
         @Override
-        public Optional<ClassReader> createByteCodeClassReader(ParameterizedType type)
+        @Nullable
+        public ClassReader createByteCodeClassReader(String internalName)
         {
-            String classFileName = type.getClassName() + ".class";
+            String classFileName = internalName + ".class";
             try (InputStream inputStream = classLoader.getResourceAsStream(classFileName)) {
                 if (inputStream == null) {
-                    return Optional.empty();
+                    return null;
                 }
-                return Optional.of(new ClassReader(inputStream));
+                return new ClassReader(inputStream);
             }
             catch (IOException ignored) {
-                return Optional.empty();
+                return null;
             }
         }
 
         @Override
-        public Class<?> loadClass(ParameterizedType type)
+        public Class<?> loadClass(String internalName)
         {
             try {
-                return classLoader.loadClass(type.getJavaClassName());
+                return classLoader.loadClass(internalName.replace('/', '.'));
             }
             catch (ClassNotFoundException e) {
-                throw new RuntimeException("Class not found " + type, e);
+                throw new RuntimeException("Class not found " + internalName, e);
             }
         }
     }
