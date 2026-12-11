@@ -15,6 +15,7 @@ package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.expression.BytecodeExpression;
+import jakarta.annotation.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -23,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -32,10 +32,13 @@ import static java.util.Objects.requireNonNull;
 
 public class Scope
 {
-    private final Map<String, Variable> variables = new TreeMap<>();
-    private final Map<String, Variable> tempVariables = new TreeMap<>();
+    @Nullable
+    private Map<String, Variable> variables;
+    @Nullable
+    private Map<String, Variable> tempVariables;
     private final List<Variable> allVariables = new ArrayList<>();
-    private final Map<ParameterizedType, Deque<Variable>> releasedTempVariables = new HashMap<>();
+    @Nullable
+    private Map<ParameterizedType, Deque<Variable>> releasedTempVariables;
 
     private final Variable thisVariable;
 
@@ -46,17 +49,25 @@ public class Scope
     {
         if (thisType.isPresent()) {
             thisVariable = new Variable("this", thisType.orElseThrow());
-            variables.put("this", thisVariable);
             allVariables.add(thisVariable);
+            getOrCreateVariables().put("this", thisVariable);
         }
         else {
             thisVariable = null;
         }
 
         for (Parameter parameter : parameters) {
-            variables.put(parameter.getName(), parameter);
+            getOrCreateVariables().put(parameter.getName(), parameter);
             allVariables.add(parameter);
         }
+    }
+
+    private Map<String, Variable> getOrCreateVariables()
+    {
+        if (variables == null) {
+            variables = new HashMap<>(8);
+        }
+        return variables;
     }
 
     public List<Variable> getVariables()
@@ -64,12 +75,22 @@ public class Scope
         return ImmutableList.copyOf(allVariables);
     }
 
+    // returns the live list; callers must not mutate it
+    List<Variable> getLiveVariables()
+    {
+        return allVariables;
+    }
+
     public Variable createTempVariable(Class<?> type)
     {
+        ParameterizedType parameterizedType = type(type);
         // reserve a slot for this variable
-        Variable variable = new Variable("temp_" + nextTempVariableId, type(type));
-        nextTempVariableId += variable.getType().getSlotSize();
+        Variable variable = new Variable("temp_" + nextTempVariableId, parameterizedType);
+        nextTempVariableId += parameterizedType.getSlotSize();
 
+        if (tempVariables == null) {
+            tempVariables = new HashMap<>(4);
+        }
         tempVariables.put(variable.getName(), variable);
         allVariables.add(variable);
 
@@ -78,23 +99,28 @@ public class Scope
 
     public Variable getOrCreateTempVariable(Class<?> type)
     {
-        Deque<Variable> typeVariables = releasedTempVariables.get(type(type));
-        if (typeVariables == null || typeVariables.isEmpty()) {
-            return createTempVariable(type);
+        if (releasedTempVariables != null) {
+            Deque<Variable> typeVariables = releasedTempVariables.get(type(type));
+            if (typeVariables != null && !typeVariables.isEmpty()) {
+                return typeVariables.pop();
+            }
         }
-        return typeVariables.pop();
+        return createTempVariable(type);
     }
 
     public void releaseTempVariableForReuse(Variable tempVariable)
     {
         requireNonNull(tempVariable, "tempVariable is null");
-        checkArgument(tempVariable == tempVariables.get(tempVariable.getName()), "invalid tempVariable release: %s", tempVariable);
-        releasedTempVariables.computeIfAbsent(tempVariable.getType(), _ -> new ArrayDeque<>()).push(tempVariable);
+        checkArgument(tempVariables != null && tempVariable == tempVariables.get(tempVariable.getName()), "invalid tempVariable release: %s", tempVariable);
+        if (releasedTempVariables == null) {
+            releasedTempVariables = new HashMap<>(4);
+        }
+        releasedTempVariables.computeIfAbsent(tempVariable.getType(), _ -> new ArrayDeque<>(4)).push(tempVariable);
     }
 
     public Variable getTempVariable(String name)
     {
-        Variable variable = tempVariables.get(name);
+        Variable variable = tempVariables == null ? null : tempVariables.get(name);
         checkArgument(variable != null, "Temp variable '%s' not defined", name);
         return variable;
     }
@@ -107,7 +133,7 @@ public class Scope
 
     public Variable getVariable(String name)
     {
-        Variable variable = variables.get(name);
+        Variable variable = variables == null ? null : variables.get(name);
         checkArgument(variable != null, "Variable '%s' not defined", name);
         return variable;
     }
@@ -121,12 +147,13 @@ public class Scope
     {
         requireNonNull(type, "type is null");
         requireNonNull(variableName, "variableName is null");
-        checkArgument(!variables.containsKey(variableName), "There is already a variable named %s", variableName);
+        Map<String, Variable> map = getOrCreateVariables();
+        checkArgument(!map.containsKey(variableName), "There is already a variable named %s", variableName);
         checkArgument(!variableName.equals("this"), "The 'this' variable can not be declared");
 
         Variable variable = new Variable(variableName, type);
 
-        variables.put(variableName, variable);
+        map.put(variableName, variable);
         allVariables.add(variable);
 
         return variable;

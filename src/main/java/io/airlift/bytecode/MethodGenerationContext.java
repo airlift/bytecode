@@ -13,15 +13,14 @@
  */
 package io.airlift.bytecode;
 
-import com.google.common.collect.ImmutableList;
-import io.airlift.bytecode.debug.LocalVariableNode;
-import io.airlift.bytecode.instruction.LabelNode;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -32,10 +31,10 @@ public class MethodGenerationContext
 {
     private final MethodVisitor methodVisitor;
 
-    private final Set<Scope> allEnteredScopes = new LinkedHashSet<>();
-    private final Deque<ScopeContext> scopes = new ArrayDeque<>();
+    private final Set<Scope> allEnteredScopes = new HashSet<>(4);
+    private final Deque<ScopeContext> scopes = new ArrayDeque<>(2);
 
-    private final Map<Variable, Integer> variableSlots = new HashMap<>();
+    private final Map<Variable, Integer> variableSlots = new IdentityHashMap<>(8);
     private int nextSlot;
 
     private int currentLineNumber = -1;
@@ -49,36 +48,43 @@ public class MethodGenerationContext
     {
         requireNonNull(scope, "scope is null");
 
-        checkArgument(!allEnteredScopes.contains(scope), "scope has already been entered");
-        allEnteredScopes.add(scope);
+        checkArgument(allEnteredScopes.add(scope), "scope has already been entered");
 
-        ScopeContext scopeContext = new ScopeContext(scope);
+        List<Variable> variables = List.copyOf(scope.getLiveVariables());
+        ScopeContext scopeContext = new ScopeContext(scope, variables);
         scopes.addLast(scopeContext);
 
-        for (Variable variable : scopeContext.getVariables()) {
+        for (Variable variable : variables) {
             checkArgument(!"this".equals(variable.getName()) || nextSlot == 0, "The 'this' variable must be in slot 0");
             variableSlots.put(variable, nextSlot);
             nextSlot += variable.getType().getSlotSize();
         }
 
-        scopeContext.getStartLabel().accept(methodVisitor, this);
+        methodVisitor.visitLabel(scopeContext.startLabel);
     }
 
     public void exitScope(Scope scope)
     {
         checkArgument(allEnteredScopes.contains(scope), "scope has not been entered");
-        checkArgument(!scopes.isEmpty() && scope == scopes.peekLast().getScope(), "Scope is not top of the stack");
+        checkArgument(!scopes.isEmpty() && scope == scopes.peekLast().scope, "Scope is not top of the stack");
 
         ScopeContext scopeContext = scopes.removeLast();
 
-        scopeContext.getEndLabel().accept(methodVisitor, this);
+        methodVisitor.visitLabel(scopeContext.endLabel);
 
-        for (Variable variable : scopeContext.getVariables()) {
-            new LocalVariableNode(variable, scopeContext.getStartLabel(), scopeContext.getEndLabel()).accept(methodVisitor, this);
+        for (Variable variable : scopeContext.variables) {
+            ParameterizedType variableType = variable.getType();
+            methodVisitor.visitLocalVariable(
+                    variable.getName(),
+                    variableType.getType(),
+                    variableType.getGenericSignature(),
+                    scopeContext.startLabel,
+                    scopeContext.endLabel,
+                    getVariableSlot(variable));
         }
 
         // removeAll on the key set would scan the variable list for every mapping
-        for (Variable variable : scopeContext.getVariables()) {
+        for (Variable variable : scopeContext.variables) {
             variableSlots.remove(variable);
         }
     }
@@ -103,35 +109,14 @@ public class MethodGenerationContext
     private static final class ScopeContext
     {
         private final Scope scope;
-        private final ImmutableList<Variable> variables;
+        private final List<Variable> variables;
+        private final Label startLabel = new Label();
+        private final Label endLabel = new Label();
 
-        private final LabelNode startLabel = new LabelNode("VariableStart");
-        private final LabelNode endLabel = new LabelNode("VariableEnd");
-
-        public ScopeContext(Scope scope)
+        public ScopeContext(Scope scope, List<Variable> variables)
         {
             this.scope = scope;
-            this.variables = ImmutableList.copyOf(scope.getVariables());
-        }
-
-        public Scope getScope()
-        {
-            return scope;
-        }
-
-        public ImmutableList<Variable> getVariables()
-        {
-            return variables;
-        }
-
-        public LabelNode getStartLabel()
-        {
-            return startLabel;
-        }
-
-        public LabelNode getEndLabel()
-        {
-            return endLabel;
+            this.variables = variables;
         }
     }
 }
