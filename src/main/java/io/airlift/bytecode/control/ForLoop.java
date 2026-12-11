@@ -20,6 +20,7 @@ import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.instruction.LabelNode;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -117,30 +118,17 @@ public class ForLoop
     {
         checkState(!condition.isEmpty(), "ForLoop does not have a condition set");
 
-        BytecodeBlock block = new BytecodeBlock();
+        initialize.accept(visitor, generationContext);
 
-        block.append(new BytecodeBlock()
-                .setDescription("initialize")
-                .append(initialize));
+        visitor.visitLabel(beginLabel.getLabel());
+        condition.emitJumpIfFalse(visitor, generationContext, endLabel.getLabel());
 
-        block.visitLabel(beginLabel)
-                .append(new BytecodeBlock()
-                        .setDescription("condition")
-                        .append(condition))
-                .ifFalseGoto(endLabel);
+        body.accept(visitor, generationContext);
 
-        block.append(new BytecodeBlock()
-                .setDescription("body")
-                .append(body));
-
-        block.visitLabel(continueLabel)
-                .append(new BytecodeBlock()
-                        .setDescription("update")
-                        .append(update))
-                .gotoLabel(beginLabel)
-                .visitLabel(endLabel);
-
-        block.accept(visitor, generationContext);
+        visitor.visitLabel(continueLabel.getLabel());
+        update.accept(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.GOTO, beginLabel.getLabel());
+        visitor.visitLabel(endLabel.getLabel());
     }
 
     @Override

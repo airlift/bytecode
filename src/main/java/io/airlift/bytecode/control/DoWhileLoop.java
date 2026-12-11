@@ -91,20 +91,11 @@ public class DoWhileLoop
     {
         checkState(!condition.isEmpty(), "DoWhileLoop does not have a condition set");
 
-        BytecodeBlock block = new BytecodeBlock()
-                .visitLabel(beginLabel)
-                .append(new BytecodeBlock()
-                        .setDescription("body")
-                        .append(body))
-                .visitLabel(continueLabel)
-                .append(new BytecodeBlock()
-                        .setDescription("condition")
-                        .append(condition))
-                .ifFalseGoto(endLabel)
-                .gotoLabel(beginLabel)
-                .visitLabel(endLabel);
-
-        block.accept(visitor, generationContext);
+        visitor.visitLabel(beginLabel.getLabel());
+        body.accept(visitor, generationContext);
+        visitor.visitLabel(continueLabel.getLabel());
+        condition.emitJumpIfTrue(visitor, generationContext, beginLabel.getLabel());
+        visitor.visitLabel(endLabel.getLabel());
     }
 
     @Override

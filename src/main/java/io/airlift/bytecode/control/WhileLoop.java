@@ -20,6 +20,7 @@ import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.instruction.LabelNode;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -90,15 +91,11 @@ public class WhileLoop
     {
         checkState(!condition.isEmpty(), "WhileLoop does not have a condition set");
 
-        BytecodeBlock block = new BytecodeBlock()
-                .visitLabel(continueLabel)
-                .append(condition)
-                .ifZeroGoto(endLabel)
-                .append(body)
-                .gotoLabel(continueLabel)
-                .visitLabel(endLabel);
-
-        block.accept(visitor, generationContext);
+        visitor.visitLabel(continueLabel.getLabel());
+        condition.emitJumpIfFalse(visitor, generationContext, endLabel.getLabel());
+        body.accept(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.GOTO, continueLabel.getLabel());
+        visitor.visitLabel(endLabel.getLabel());
     }
 
     @Override
