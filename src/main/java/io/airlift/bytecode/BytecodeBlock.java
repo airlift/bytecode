@@ -15,13 +15,16 @@ package io.airlift.bytecode;
 
 import com.google.common.collect.ImmutableList;
 import io.airlift.bytecode.debug.LineNumberNode;
+import io.airlift.bytecode.expression.BytecodeExpression;
 import io.airlift.bytecode.instruction.Constant;
 import io.airlift.bytecode.instruction.InvokeInstruction;
 import io.airlift.bytecode.instruction.JumpInstruction;
 import io.airlift.bytecode.instruction.LabelNode;
 import io.airlift.bytecode.instruction.TypeInstruction;
 import io.airlift.bytecode.instruction.VariableInstruction;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
@@ -930,9 +933,45 @@ public class BytecodeBlock
     @Override
     public void accept(MethodVisitor visitor, MethodGenerationContext generationContext)
     {
-        for (BytecodeNode node : nodes) {
-            node.accept(visitor, generationContext);
+        for (int i = 0, size = nodes.size(); i < size; i++) {
+            nodes.get(i).accept(visitor, generationContext);
         }
+    }
+
+    public void emitJumpIfFalse(MethodVisitor visitor, MethodGenerationContext generationContext, Label falseLabel)
+    {
+        // Only shortcut plain BytecodeBlock so subclasses overriding accept(MethodVisitor, MethodGenerationContext) keep virtual dispatch
+        if (getClass() == BytecodeBlock.class && nodes.size() == 1) {
+            BytecodeNode onlyNode = nodes.get(0);
+            if (onlyNode instanceof BytecodeExpression expression) {
+                expression.emitJumpIfFalse(visitor, generationContext, falseLabel);
+                return;
+            }
+            if (onlyNode instanceof BytecodeBlock block) {
+                block.emitJumpIfFalse(visitor, generationContext, falseLabel);
+                return;
+            }
+        }
+        accept(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.IFEQ, falseLabel);
+    }
+
+    public void emitJumpIfTrue(MethodVisitor visitor, MethodGenerationContext generationContext, Label trueLabel)
+    {
+        // Only shortcut plain BytecodeBlock so subclasses overriding accept(MethodVisitor, MethodGenerationContext) keep virtual dispatch
+        if (getClass() == BytecodeBlock.class && nodes.size() == 1) {
+            BytecodeNode onlyNode = nodes.get(0);
+            if (onlyNode instanceof BytecodeExpression expression) {
+                expression.emitJumpIfTrue(visitor, generationContext, trueLabel);
+                return;
+            }
+            if (onlyNode instanceof BytecodeBlock block) {
+                block.emitJumpIfTrue(visitor, generationContext, trueLabel);
+                return;
+            }
+        }
+        accept(visitor, generationContext);
+        visitor.visitJumpInsn(Opcodes.IFNE, trueLabel);
     }
 
     @Override

@@ -15,7 +15,6 @@ package io.airlift.bytecode.control;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedSet;
-import io.airlift.bytecode.BytecodeBlock;
 import io.airlift.bytecode.BytecodeNode;
 import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
@@ -23,6 +22,7 @@ import io.airlift.bytecode.expression.BytecodeExpression;
 import io.airlift.bytecode.instruction.LabelNode;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.HashSet;
 import java.util.List;
@@ -105,28 +105,24 @@ public class SwitchStatement
             index++;
         }
 
-        // build case blocks
-        BytecodeBlock block = new BytecodeBlock();
-
-        for (CaseStatement caseStatement : cases) {
-            block.visitLabel(caseStatement.getLabel())
-                    .append(caseStatement.getBody())
-                    .gotoLabel(endLabel);
-        }
-
-        // build default block
-        block.visitLabel(defaultLabel);
-
-        if (defaultBody != null) {
-            block.append(defaultBody);
-        }
-
-        block.visitLabel(endLabel);
-
         // emit code
         expression.accept(visitor, generationContext);
         visitor.visitLookupSwitchInsn(defaultLabel.getLabel(), keys, labels);
-        block.accept(visitor, generationContext);
+
+        Label end = endLabel.getLabel();
+        index = 0;
+        for (CaseStatement caseStatement : cases) {
+            visitor.visitLabel(labels[index++]);
+            caseStatement.getBody().accept(visitor, generationContext);
+            visitor.visitJumpInsn(Opcodes.GOTO, end);
+        }
+
+        // emit default block
+        visitor.visitLabel(defaultLabel.getLabel());
+        if (defaultBody != null) {
+            defaultBody.accept(visitor, generationContext);
+        }
+        visitor.visitLabel(end);
     }
 
     @Override

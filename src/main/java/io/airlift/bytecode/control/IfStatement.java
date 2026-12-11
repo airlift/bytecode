@@ -20,6 +20,7 @@ import io.airlift.bytecode.BytecodeVisitor;
 import io.airlift.bytecode.MethodGenerationContext;
 import io.airlift.bytecode.instruction.LabelNode;
 import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.util.List;
 
@@ -94,35 +95,24 @@ public class IfStatement
         checkState(!condition.isEmpty(), "IfStatement does not have a condition set");
         checkState(!ifTrue.isEmpty() || !ifFalse.isEmpty(), "IfStatement does not have a true or false block set");
 
-        BytecodeBlock block = new BytecodeBlock();
-
         // if !condition goto false;
-        block.append(new BytecodeBlock()
-                .setDescription("condition")
-                .append(condition));
-        block.ifFalseGoto(falseLabel);
+        condition.emitJumpIfFalse(visitor, generationContext, falseLabel.getLabel());
 
         if (!ifTrue.isEmpty()) {
-            block.append(new BytecodeBlock()
-                    .setDescription("ifTrue")
-                    .append(ifTrue));
+            ifTrue.accept(visitor, generationContext);
         }
 
         if (!ifFalse.isEmpty()) {
             // close true case by skipping to end
-            block.gotoLabel(outLabel);
+            visitor.visitJumpInsn(Opcodes.GOTO, outLabel.getLabel());
 
-            block.visitLabel(falseLabel);
-            block.append(new BytecodeBlock()
-                    .setDescription("ifFalse")
-                    .append(ifFalse));
-            block.visitLabel(outLabel);
+            visitor.visitLabel(falseLabel.getLabel());
+            ifFalse.accept(visitor, generationContext);
+            visitor.visitLabel(outLabel.getLabel());
         }
         else {
-            block.visitLabel(falseLabel);
+            visitor.visitLabel(falseLabel.getLabel());
         }
-
-        block.accept(visitor, generationContext);
     }
 
     @Override
