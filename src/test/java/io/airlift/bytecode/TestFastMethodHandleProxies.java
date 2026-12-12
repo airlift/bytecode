@@ -14,27 +14,46 @@
 package io.airlift.bytecode;
 
 import com.google.common.base.VerifyException;
+import io.airlift.bytecode.fixture.IsolatedAdder;
+import io.airlift.bytecode.fixture.IsolatedLookup;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
+import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.MutableCallSite;
+import java.lang.module.Configuration;
+import java.lang.module.ModuleDescriptor;
+import java.lang.module.ModuleFinder;
+import java.lang.module.ModuleReader;
+import java.lang.module.ModuleReference;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.UndeclaredThrowableException;
+import java.net.URI;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
 import java.util.function.LongUnaryOperator;
+import java.util.stream.Stream;
 
 import static io.airlift.bytecode.Access.ABSTRACT;
+import static io.airlift.bytecode.Access.FINAL;
 import static io.airlift.bytecode.Access.INTERFACE;
 import static io.airlift.bytecode.Access.PUBLIC;
+import static io.airlift.bytecode.Access.STATIC;
 import static io.airlift.bytecode.Access.a;
+import static io.airlift.bytecode.ByteCodeGenerator.byteCodeGenerator;
 import static io.airlift.bytecode.ClassGenerator.classGenerator;
+import static io.airlift.bytecode.ClassInfoLoader.createClassInfoLoader;
 import static io.airlift.bytecode.ParameterizedType.type;
 import static io.airlift.bytecode.ParameterizedType.typeFromJavaClassName;
+import static io.airlift.bytecode.expression.BytecodeExpressions.invokeStatic;
 import static java.lang.invoke.MethodHandles.lookup;
 import static java.lang.invoke.MethodType.methodType;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -278,6 +297,56 @@ class TestFastMethodHandleProxies
         int second();
     }
 
+    /**
+     * The lookup overload exists so that callers can proxy interfaces their own loader can
+     * see but this library's cannot. The fixture package is reloaded in an isolated loader,
+     * which yields an interface distinct from the one on the test classpath and unreachable
+     * from the loader that defined {@link FastMethodHandleProxies}.
+     */
+    @Test
+    void testInterfaceInvisibleToLibraryLoader()
+            throws ReflectiveOperationException
+    {
+        IsolatedClassLoader isolated = new IsolatedClassLoader(getClass().getClassLoader(), "io.airlift.bytecode.fixture.");
+        Class<?> isolatedAdder = isolated.loadClass("io.airlift.bytecode.fixture.IsolatedAdder");
+        Lookup isolatedLookup = (Lookup) isolated.loadClass("io.airlift.bytecode.fixture.IsolatedLookup")
+                .getMethod("lookup").invoke(null);
+
+        // the isolated interface really is a different class than the one this test compiled against
+        assertThat(isolatedAdder).isNotSameAs(IsolatedAdder.class);
+        assertThat(isolatedAdder.getClassLoader()).isSameAs(isolated);
+        // and the library's own loader resolves that name to a different class
+        assertThat(FastMethodHandleProxies.class.getClassLoader().loadClass(isolatedAdder.getName()))
+                .isNotSameAs(isolatedAdder);
+
+        MethodHandle target = lookup().findStatic(getClass(), "add", methodType(int.class, int.class, int.class));
+        Object proxy = FastMethodHandleProxies.asInterfaceInstance(isolatedLookup, "Adder", isolatedAdder, target);
+
+        assertThat(proxy).isInstanceOf(isolatedAdder);
+        assertThat(proxy.getClass().isHidden()).isTrue();
+        // the proxy is defined in the lookup's loader and package, which is how it sees the interface
+        assertThat(proxy.getClass().getClassLoader()).isSameAs(isolated);
+        assertThat(proxy.getClass().getPackageName()).isEqualTo("io.airlift.bytecode.fixture");
+        assertThat(isolatedAdder.getMethod("add", int.class, int.class).invoke(proxy, 13, 42)).isEqualTo(55);
+    }
+
+    /**
+     * The counterpart to {@link #testInterfaceInvisibleToLibraryLoader()}: without a caller
+     * lookup the proxy lands in this library's loader, which cannot see the isolated interface.
+     */
+    @Test
+    void testInterfaceInvisibleToLibraryLoaderIsRejected()
+            throws ReflectiveOperationException
+    {
+        IsolatedClassLoader isolated = new IsolatedClassLoader(getClass().getClassLoader(), "io.airlift.bytecode.fixture.");
+        Class<?> isolatedAdder = isolated.loadClass("io.airlift.bytecode.fixture.IsolatedAdder");
+
+        MethodHandle target = lookup().findStatic(getClass(), "add", methodType(int.class, int.class, int.class));
+        assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(isolatedAdder, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("pass a lookup that can see the interface");
+    }
+
     @Test
     void testInterfaceUnknownToLibraryLoaderIsRejected()
             throws ReflectiveOperationException
@@ -299,6 +368,108 @@ class TestFastMethodHandleProxies
     }
 
     @Test
+    void testNamedModuleUnexportedPackage()
+            throws ReflectiveOperationException
+    {
+        String moduleName = "io.airlift.bytecode.test.unexported";
+        String unexportedPackage = "io.airlift.bytecode.fixture";
+        String exportedPackage = "io.airlift.bytecode.exported";
+        String lookupClassName = unexportedPackage + ".IsolatedLookup";
+        String bridgeClassName = exportedPackage + ".LookupBridge";
+
+        byte[] lookupClassBytes = readClassBytes(getClass().getClassLoader(), lookupClassName);
+        String lookupResource = lookupClassName.replace('.', '/') + ".class";
+
+        ClassDefinition bridgeDefinition = new ClassDefinition(
+                a(PUBLIC, FINAL),
+                typeFromJavaClassName(bridgeClassName),
+                type(Object.class));
+        bridgeDefinition.declareMethod(a(PUBLIC, STATIC), "lookup", type(Lookup.class))
+                .getBody()
+                .append(invokeStatic(IsolatedLookup.class, "lookup", Lookup.class))
+                .retObject();
+        byte[] bridgeClassBytes = byteCodeGenerator()
+                .generateByteCode(createClassInfoLoader(bridgeDefinition, lookup()), bridgeDefinition);
+        String bridgeResource = bridgeClassName.replace('.', '/') + ".class";
+
+        ModuleDescriptor descriptor = ModuleDescriptor.newModule(moduleName)
+                .exports(exportedPackage)
+                .packages(Set.of(unexportedPackage))
+                .build();
+        ModuleReference reference = new ModuleReference(descriptor, URI.create("memory:///" + moduleName))
+        {
+            @Override
+            public ModuleReader open()
+            {
+                return new ModuleReader()
+                {
+                    @Override
+                    public Optional<URI> find(String name)
+                    {
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public Optional<InputStream> open(String name)
+                    {
+                        if (lookupResource.equals(name)) {
+                            return Optional.of(new ByteArrayInputStream(lookupClassBytes));
+                        }
+                        if (bridgeResource.equals(name)) {
+                            return Optional.of(new ByteArrayInputStream(bridgeClassBytes));
+                        }
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public Stream<String> list()
+                    {
+                        return Stream.of(lookupResource, bridgeResource);
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+            }
+        };
+        ModuleFinder finder = new ModuleFinder()
+        {
+            @Override
+            public Optional<ModuleReference> find(String name)
+            {
+                return moduleName.equals(name) ? Optional.of(reference) : Optional.empty();
+            }
+
+            @Override
+            public Set<ModuleReference> findAll()
+            {
+                return Set.of(reference);
+            }
+        };
+
+        Configuration config = ModuleLayer.boot().configuration()
+                .resolve(finder, ModuleFinder.of(), Set.of(moduleName));
+        ModuleLayer layer = ModuleLayer.boot().defineModulesWithOneLoader(config, ClassLoader.getPlatformClassLoader());
+
+        Class<?> bridgeClass = layer.findLoader(moduleName).loadClass(bridgeClassName);
+        Lookup moduleLookup = (Lookup) bridgeClass.getMethod("lookup").invoke(null);
+
+        assertThat(moduleLookup.lookupClass().getModule().isNamed()).isTrue();
+        assertThat(moduleLookup.lookupClass().getModule().isExported(unexportedPackage)).isFalse();
+        assertThat(moduleLookup.lookupClass().getModule().isOpen(unexportedPackage)).isFalse();
+
+        MethodHandle target = lookup().findStatic(getClass(), "one", methodType(int.class));
+        IntSupplier proxy = FastMethodHandleProxies.asInterfaceInstance(moduleLookup, "UnexportedProxy", IntSupplier.class, target);
+
+        assertThat(proxy.getAsInt()).isEqualTo(1);
+        assertThat(proxy.getClass().getModule()).isSameAs(moduleLookup.lookupClass().getModule());
+        assertThat(proxy.getClass().getPackageName()).isEqualTo(unexportedPackage);
+        // reflection from this library's unnamed module cannot instantiate the proxy in the unexported package
+        assertThatThrownBy(() -> proxy.getClass().getDeclaredConstructor().newInstance())
+                .isInstanceOf(IllegalAccessException.class);
+    }
+
+    @Test
     void testNullArguments()
             throws ReflectiveOperationException
     {
@@ -309,6 +480,80 @@ class TestFastMethodHandleProxies
         assertThatThrownBy(() -> FastMethodHandleProxies.asInterfaceInstance(lookup(), "MyProxy", null, target))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessage("type is null");
+    }
+
+    private static byte[] readClassBytes(ClassLoader loader, String name)
+    {
+        String resource = name.replace('.', '/') + ".class";
+        try (InputStream input = loader.getResourceAsStream(resource)) {
+            if (input == null) {
+                throw new IllegalStateException("Resource not found: " + resource);
+            }
+            return input.readAllBytes();
+        }
+        catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static int add(int a, int b)
+    {
+        return a + b;
+    }
+
+    /**
+     * Loads classes under a package prefix itself rather than delegating, so they are
+     * distinct from, and invisible to, the classes the parent loader defines.
+     */
+    private static final class IsolatedClassLoader
+            extends ClassLoader
+    {
+        private final String packagePrefix;
+
+        private IsolatedClassLoader(ClassLoader parent, String packagePrefix)
+        {
+            super(parent);
+            this.packagePrefix = packagePrefix;
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve)
+                throws ClassNotFoundException
+        {
+            if (!name.startsWith(packagePrefix)) {
+                return super.loadClass(name, resolve);
+            }
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> loaded = findLoadedClass(name);
+                if (loaded == null) {
+                    loaded = defineClass(name, readClassBytes(name));
+                }
+                if (resolve) {
+                    resolveClass(loaded);
+                }
+                return loaded;
+            }
+        }
+
+        private Class<?> defineClass(String name, byte[] bytes)
+        {
+            return defineClass(name, bytes, 0, bytes.length);
+        }
+
+        private byte[] readClassBytes(String name)
+                throws ClassNotFoundException
+        {
+            String resource = name.replace('.', '/') + ".class";
+            try (InputStream input = getParent().getResourceAsStream(resource)) {
+                if (input == null) {
+                    throw new ClassNotFoundException(name);
+                }
+                return input.readAllBytes();
+            }
+            catch (IOException e) {
+                throw new ClassNotFoundException(name, e);
+            }
+        }
     }
 
     private static <T> void assertInterface(Class<T> interfaceType, MethodHandle target, Consumer<T> consumer)
